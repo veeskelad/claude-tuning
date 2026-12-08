@@ -87,6 +87,7 @@ PREFIXED = re.compile(
     r'apify_api_[A-Za-z0-9]{30,}|lin_api_[A-Za-z0-9]{30,}|shp(?:at|ss|ca)_[a-fA-F0-9]{32}|'
     r'cf(?:ut|at|k)_[A-Za-z0-9_\-]{30,}|'  # Cloudflare API-токены нового формата (28.09.2026)
     r'gl(?:sa|c)_[A-Za-z0-9_+/=\-]{30,}|'  # Grafana: токены SA (glsa_) и Cloud (glc_)
+    r'rpa_[A-Za-z0-9]{30,}|'  # RunPod API-ключи
     r'SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|AGE-SECRET-KEY-1[0-9A-Z]{50,}|'
     r'eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}|'
     r'\d{8,10}:AA[A-Za-z0-9_\-]{33}))(?![A-Za-z0-9_\-])')
@@ -232,7 +233,7 @@ _Q_LOWER = ("pass", "pwd", "secret", "token", "key", "auth", "bearer", "basic", 
             "_test_", "whsec", "ntn_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat", "glpat", "glptt",
             "gldt", "glrt", "glcbt", "glsa_", "glc_", "xox", "xapp", "hvs.", "hvb.", "hvr.", "y0_", "t1.", "aqvn", "ycm", "ycp",
             "akia", "asia", "aiza", "ya29", "gocspx", "npm_", "pypi-", "dop_v1", "hf_", "gsk_", "r8_", "apify",
-            "lin_api", "shp", "sg.", "cfut_", "cfat_", "cfk_", "age-secret", "eyj", ":aa", "machine", "redis-cli", "mysql", "sshpass",
+            "lin_api", "shp", "sg.", "rpa_", "cfut_", "cfat_", "cfk_", "age-secret", "eyj", ":aa", "machine", "redis-cli", "mysql", "sshpass",
             "-u ", "--user")
 _PGPASS = re.compile(r'(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:\S')
 
@@ -349,6 +350,8 @@ def selftest():
         ("STRIPE=sk_live_" + r(24), "", False),
         ("apify_api_" + r(36), "", False),
         ("CLOUDFLARE: cfut_" + r(48), "", False),
+        ("RUNPOD: rpa_" + r(46, string.ascii_uppercase + string.digits) + " end", "", False),
+        ("'Bearer rpa_" + r(46, string.ascii_uppercase + string.digits) + "\\r\\n' +", "", False),
         ("export GRAFANA_API=glsa_" + r(32) + "_" + hexs(8), "", False),
         ("bash -c source snap\012export GRAFANA_API=glsa_" + r(32) + "_" + hexs(8) + "\012: &&", "", False),
         ("AGE-SECRET-KEY-1" + r(58, string.ascii_uppercase + string.digits).upper(), "", False),

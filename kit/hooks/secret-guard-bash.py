@@ -83,6 +83,9 @@ NORMAL = [  # может напечатать секрет среди проче
     r"(^|[;&|(\s])ssh\s",
     r"\b(curl|wget|http|xh)\b[^|;&]*(\s-v\b|--verbose|--trace|\s-i\b|--include|-H\s*[\"']?(authorization|x-api-key|api-key|private-token|x-vault-token|cookie|x-auth)|--header[= ][\"']?(authorization|x-api-key|cookie)|\s-u\s|--user\s|\$\{?" + SECRET_VAR + r")",
     r"\bdocker(\s+compose)?\s+logs\b|\bjournalctl\b|\bkubectl\s+logs\b|\.log\b",
+    # Код внутри пода или контейнера: скрипт может читать ключи из env и базы, а дамп ошибки HTTP-клиента
+    # (например, axios печатает config с заголовком Authorization) выносит их наружу.
+    r"\bkubectl\b[^|;&]*\bexec\b|\bdocker(\s+compose)?\s+exec\b",
     r"_history\b|(^|[;&|(]\s*)history\b|\bfc\s+-l",
     r"\bset\s+-x\b|\b(bash|sh|zsh)\s+-x\b",
     r"\bgit\s+(remote\s+-v|config\s+(-l|--list|--get))|\.git-credentials|\.docker/config",
