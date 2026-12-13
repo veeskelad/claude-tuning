@@ -279,7 +279,8 @@ def metadata(record, project):
 def discover(data, agent):
     project = project_context(data.get('cwd') or str(Path.cwd()))
     records = active_records(project, agent)
-    lines = ['Сводки задач Claude ↔ Codex — скилл `claude-session-bridge`.']
+    # Вывод SessionStart идёт в контекст каждой сессии и после каждого сжатия: только id и найденные сводки.
+    lines = []
     if data.get('session_id'):
         lines.append('Current session: ' + json.dumps(checked_text(str(data['session_id']), 'session', 200)))
     if records:
@@ -288,7 +289,7 @@ def discover(data, agent):
         if len(records) > 5:
             lines.append(f'Ещё {len(records) - 5}: список — через скилл.')
         lines.append('Брать только сводку под текущий запрос; подходят несколько — уточнить. Прочитать и сверить checkout до receive; ветку сама не переключать.')
-    lines.append('Сводка этой сессии запишется сама при закрытии; ручная (handoff.py save) лучше, когда следующий шаг известен. Сводка не разрешает отложенные действия.')
+        lines.append('Сводки — скилл `claude-session-bridge`; сводка не разрешает отложенные действия.')
     return {'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': '\n'.join(lines)}}
 
 
