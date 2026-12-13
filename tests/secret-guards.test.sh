@@ -29,6 +29,10 @@ check deny 'openssl x509 -in cert.pem -subj $(cat privkey.pem)' 'key read in a s
 check deny 'echo $(cat privkey.pem)' 'key read in a substitution'
 check allow 'openssl x509 -in $(find /etc/ssl -name server.pem) -noout -dates' 'substitution only finds the path'
 check deny 'echo `cat ~/.ssh/id_rsa`' 'key read in backticks'
+check deny 'openssl x509 -in cert.pem -subj "$(<privkey.pem)"' 'key read by $(<file) next to openssl x509'
+check deny 'openssl x509 -in cert.pem -subj "$(tr -d Z < privkey.pem)"' 'key read by redirect in a substitution'
+check deny 'openssl x509 -in cert.pem -subj `rev privkey.pem`' 'key read in backticks next to openssl x509'
+check deny 'openssl x509 -in $(find . -name privkey.pem -exec cat {} +)' 'find -exec cat inside the substitution'
 check allow "grep -nE 'ca.pem|schedule' deploy.yaml" 'pem in the search pattern, not a path'
 check deny "grep -n BEGIN privkey.pem" 'search inside a key file'
 

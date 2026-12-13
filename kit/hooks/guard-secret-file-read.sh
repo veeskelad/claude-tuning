@@ -103,12 +103,17 @@ while IFS= read -r seg; do
   printf '%s' "$seg_low" | grep -Eq "$SAFE" && continue
   # `openssl x509` печатает только сертификат: из файла с ключом он ключ не выводит (13.12.2026, проверка срока
   # сертификата). -text, -pubkey и -out тоже: всё это публичная часть.
-  # Чтение в подстановке того же сегмента (`$(cat key.pem)`) — отдельное чтение, такой сегмент не пропускаем;
-  # `$(find … -name server.pem)` только ищет путь.
+  # С подстановкой (`$(cat key.pem)`, `$(<key.pem)`, `` `rev key.pem` ``) сегмент не пропускаем: она может прочитать
+  # ключ и отдать его в аргумент, который openssl печатает. Исключение — подстановка, которая только ищет путь:
+  # `$(find … -name server.pem)`, `$(ls …)`, `$(readlink -f …)`, без `<`, `|`, `-exec` и второй подстановки.
   if printf '%s' "$seg_low" | grep -Eq '(^| )openssl +x509( |$)'; then
-    sub_low=""
-    case "$seg_low" in *'$('* | *'`'*) sub_low=" ${seg_low#*[\$\`]}" ;; esac
-    printf '%s' "${sub_low:- }" | sed 's/openssl/ /g' | grep -Eq "$READ_VERB" || continue
+    case "$seg_low" in
+      *'$('* | *'`'*)
+        sub_low=${seg_low#*[\$\`]}
+        printf '%s' "$sub_low" | grep -Eq '^\( *(find|ls|readlink|realpath|dirname|basename) [^<|`$]*$' \
+          && ! printf '%s' "$sub_low" | grep -Eq ' -(exec|execdir|ok|okdir) ' && continue ;;
+      *) continue ;;
+    esac
   fi
   seg_paths=" $(printf '%s' "$seg" | tr ' =' '\n\n' | tr -d "\"'()\`" \
                 | grep -E '/|^\.|\.[A-Za-z0-9]+$' | tr '\n' ' ' | tr 'A-Z' 'a-z') "

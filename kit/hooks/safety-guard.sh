@@ -374,18 +374,18 @@ pushed_script() {
   done
   return 1
 }
-# Запуск, а не упоминание (13.12.2026): файлы скриптов берём только из строк, которые что-то запускают: первое слово
-# (после sudo, nohup, env, time, `(`, `{`, if/then/do, xargs, watch, uv run и их параметров) — интерпретатор, в том
-# числе по пути (`.venv/bin/python`), `source`/`.` или путь к скрипту (`./x.sh`, `scripts/x.sh`). В такой строке
-# смотрим все файлы-скрипты, в кавычках тоже: `python3 "x.py"`, `bash -c "python3 x.py"`, `python3 -W ignore x.py`,
-# `python3 runner.py danger.sh`. Не запуск: `sed -n … x.py`, `git add x.sh`, `git commit -m "… bash x.sh"`, а ещё
-# `python3 -m <модуль>` (pytest, py_compile: файлы для них данные) и `bash -n` (только синтаксис).
+# Запуск, а не упоминание (13.12.2026): файлы скриптов берём из строк, которые что-то запускают: в строке есть
+# интерпретатор (где угодно: `npx tsx x.ts`, `docker compose run app python3 x.py`, `timeout 0.5 python3 x.py`) или
+# первое слово — путь к скрипту, `source` или `.` (после sudo, nohup, env, time, `(`, `{`, if/then/do, xargs, watch и
+# их параметров). В такой строке смотрим все файлы-скрипты, в кавычках тоже: `python3 "x.py"`, `bash -c "python3 x.py"`,
+# `python3 runner.py danger.sh`. Не запуск: строка, где первое слово git, gh или glab (`git commit -m "… bash x.sh"`),
+# `python3 -m pytest|py_compile|compileall` (файлы для них данные) и `bash -n` (только синтаксис). `sed -n … x.py` и
+# `git add x.sh` интерпретатора не содержат.
 SCRIPT_EXT='\.(py|js|mjs|cjs|ts|sh|bash|zsh|rb|pl|ps1)'
-RUN_LEAD='(sudo|doas|nohup|time|env|nice|exec|command|timeout|gtimeout|caffeinate|xargs|watch|if|then|do|else|elif|while|until|!|\(|\{|uv +run|poetry +run|pipenv +run|-[A-Za-z-]+(=[^[:space:]]*)?( +[A-Za-z0-9_.@-]+)?|[0-9]+[smh]?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)'
-RUN_PROG='(([^[:space:]"'"'"']*/)?(python[0-9.]*|node|deno|bun|tsx|ts-node|bash|sh|zsh|ruby|perl|pwsh|powershell)|source|\.)'
-SCRIPT_RUN='^[[:space:]]*('"$RUN_LEAD"'[[:space:]]*)*["'"'"']?('"$RUN_PROG"'|(\./|/|~/|[A-Za-z0-9_.-]+/)[^[:space:]"'"'"']*'"$SCRIPT_EXT"')([]"'"'"'[:space:]);}]|$)'
+RUN_LEAD='(sudo|doas|nohup|time|env|nice|exec|command|timeout|gtimeout|caffeinate|xargs|watch|if|then|do|else|elif|while|until|!|\(|\{|uv +run|poetry +run|pipenv +run|-[A-Za-z-]+(=[^[:space:]]*)?( +[A-Za-z0-9_.@-]+)?|[0-9.]+[smh]?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)'
+SCRIPT_RUN="$INTERP"'|/(python[0-9.]*|node|deno|bun|tsx|ts-node|bash|sh|zsh|ruby|perl|pwsh|powershell)([[:space:]]|$)|^[[:space:]]*('"$RUN_LEAD"'[[:space:]]*)*["'"'"']?(source|\.|(\./|/|~/|[A-Za-z0-9_.-]+/)[^[:space:]"'"'"']*'"$SCRIPT_EXT"')([]"'"'"'[:space:]);}]|$)'
 RUN_LINES=$(printf '%s\n' "$SCAN_LINES" | grep -E "$SCRIPT_RUN" \
-  | grep -vE '(^|[[:space:]/])python[0-9.]*( +-[A-Za-z]+)* +-m[[:space:]]|(^|[[:space:]/])(bash|sh|zsh)( +-[A-Za-z]+)* +-n([[:space:]]|$)')
+  | grep -vE '^[[:space:]]*(git|gh|glab)([[:space:]]|$)|(^|[[:space:]/])python[0-9.]*( +-[A-Za-z]+( +[^-[:space:]][^[:space:]]*)?)* +-m +(pytest|py_compile|compileall)([[:space:]]|$)|(^|[[:space:]/])(bash|sh|zsh)( +-[A-Za-z]+)* +-n([[:space:]]|$)')
 if [ -n "$RUN_LINES" ]; then
   HCWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
   for f in $(printf '%s\n' "$RUN_LINES" | grep -oE '[^[:space:]"'"'"'()]+'"$SCRIPT_EXT"'([]"'"'"'[:space:]);}]|$)' | tr -d "\"'();}"); do

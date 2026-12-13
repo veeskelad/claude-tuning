@@ -22,6 +22,7 @@ check() {
 D="$tmp/clean.py"
 printf 'import shutil\nshutil.rmtree("/nonexistent")\n' >"$D"
 cp "$D" "$tmp/clean.sh"
+cp "$D" "$tmp/clean.ts"
 check ask "python3 $D" 'plain launch'
 check ask "python3 \"$D\"" 'quoted path'
 check ask "python3 -W ignore $D" 'flag with a value'
@@ -39,6 +40,15 @@ check ask "scripts/clean.sh" 'relative path with a folder'
 check ask "($tmp/clean.sh)" 'subshell'
 check ask "if $tmp/clean.sh; then echo ok; fi" 'if condition'
 check ask "uv run $D" 'uv run'
+check ask "npx tsx $tmp/clean.ts" 'npx tsx'
+check ask "pnpm exec tsx $tmp/clean.ts" 'pnpm exec tsx'
+check ask "docker compose run --rm app python3 $D" 'interpreter inside docker compose run'
+check ask "find $tmp -name x -exec python3 $D {} +" 'interpreter inside find -exec'
+check ask "conda run -n base python $D" 'conda run'
+check ask "timeout 0.5 python3 $D" 'fractional timeout'
+check ask "python3 -m pdb $D" 'python -m pdb runs the file'
+check ask "python3 -m cProfile $D" 'python -m cProfile runs the file'
+check allow "python3 -W ignore -m pytest $D" 'pytest after a flag with a value'
 check allow "sed -n 1p $D" 'sed reads the file'
 check allow "git add $D" 'git add does not run it'
 check allow "git commit -m \"fix clean.py for bash users\"" 'commit message names the script and bash'
