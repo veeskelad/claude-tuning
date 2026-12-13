@@ -92,6 +92,16 @@ msg
 EOF )\"
 python3 $D
 EOF" 'heredoc closed by EOF with a space'
+check ask "git commit -m \$'a\\'b \"'
+python3 $D
+echo \"ok\"" 'ANSI-C quoting in the message'
+check ask "git commit -m \"\$(echo 'it\"s')\"
+python3 $D
+echo \"ok\"" 'nested quotes in a substitution inside the message'
+check ask "git commit -m \"line one
+\$(echo 'x\"')
+python3 $D
+echo \"ok\"" 'substitution on a continuation line ends the skip'
 check allow "npm pkg set scripts.clean=\"python3 $D\"" 'npm script text is not a launch'
 check allow "docker run --rm -e CMD=\"python3 $D\" alpine true" 'environment value is not a launch'
 
