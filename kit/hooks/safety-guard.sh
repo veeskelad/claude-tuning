@@ -383,7 +383,7 @@ pushed_script() {
 # - строка, где первое слово git, gh или glab (`git commit -m "… bash x.sh"`), кроме `git bisect run`, `submodule foreach`,
 #   `filter-branch`, `--exec`, `-x` и псевдонимов через `-c`: они запускают команду;
 # - сообщение на git/gh-строке: `-m|--message|--body|--title "…"` без `$(`, тело `$(cat <<'EOF' … EOF)` с разделителем
-#   в кавычках (закрывает и `EOF)`) и следующие строки незакрытых `"…"` (кавычки внутри `'…'` и после `#` не в счёт).
+#   в кавычках (закрывает и `EOF)`, `EOF )`) и следующие строки незакрытых `"…"` (кавычки считаются как в шелле: внутри `'…'`, после `#` и с `\` не в счёт).
 #   Строка с `$(` или обратной кавычкой внутри `"…"` остаётся в проверке: шелл её выполнит. Пропуск, который так и
 #   не закрылся до конца команды, возвращает строки в проверку;
 # - `python3 -m pytest|py_compile|compileall|mypy|black|ruff|flake8|pylint|isort`, `node --check|-c` и `bash -n`.
@@ -392,19 +392,33 @@ pushed_script() {
 # `sed -n … x.py` и `git add x.sh` интерпретатора не содержат.
 SCRIPT_EXT='\.(py|js|mjs|cjs|ts|sh|bash|zsh|rb|pl|ps1)'
 RUN_LEAD='(sudo|doas|nohup|time|env|nice|exec|command|timeout|gtimeout|caffeinate|xargs|watch|if|then|do|else|elif|while|until|!|\(|\{|uv +run|poetry +run|pipenv +run|-[A-Za-z-]+(=[^[:space:]]*)?( +[A-Za-z0-9_.@-]+)?|[0-9.]+[smh]?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)'
-SCRIPT_RUN="$INTERP"'|[/(`"'"'"'](python[0-9.]*|node|deno|bun|tsx|ts-node|bash|sh|zsh|ruby|perl|pwsh|powershell)([[:space:]]|$)|^[[:space:]]*('"$RUN_LEAD"'[[:space:]]*)*["'"'"']?(source|\.|(\./|/|~/|[A-Za-z0-9_.-]+/)[^[:space:]"'"'"']*'"$SCRIPT_EXT"')([]"'"'"'[:space:]);}]|$)'
-RUN_SRC=$(printf '%s\n' "$CMD" | awk '
-  function dq(t) { gsub(/\\\\/, "", t); gsub(/\\"/, "", t); return gsub(/"/, "", t) }
+SCRIPT_RUN="$INTERP"'|[/(`](python[0-9.]*|node|deno|bun|tsx|ts-node|bash|sh|zsh|ruby|perl|pwsh|powershell)([[:space:]]|$)|^[[:space:]]*('"$RUN_LEAD"'[[:space:]]*)*["'"'"']?(source|\.|(\./|/|~/|[A-Za-z0-9_.-]+/)[^[:space:]"'"'"']*'"$SCRIPT_EXT"')([]"'"'"'[:space:]);}]|$)'
+RUN_SRC=$(printf '%s\n' "$CMD" | awk -v sq="'" '
+  # Разбор строки как шелл: st=1 — строка начинается внутри "…". Возвращает 1, если строка кончается внутри "…";
+  # closeat — позиция первой закрывающей ". Внутри "…" действует только \; вне — '"'"'…'"'"' целиком и # после пробела.
+  function scan(t, st,   i, j, c, n) {
+    n = length(t); closeat = 0
+    for (i = 1; i <= n; i++) {
+      c = substr(t, i, 1)
+      if (c == "\\") { i++; continue }
+      if (st) { if (c == "\"") { st = 0; if (!closeat) closeat = i }; continue }
+      if (c == "\"") { st = 1; continue }
+      if (c == sq) { j = index(substr(t, i + 1), sq); if (!j) return 0; i += j; continue }
+      if (c == "#" && (i == 1 || substr(t, i - 1, 1) ~ /[ \t;&|(]/)) return 0
+    }
+    return st
+  }
   delim != "" {
     buf = buf $0 "\n"; x = $0; gsub(/^[ \t]+|[ \t]+$/, "", x)
     if (x == delim) { delim = ""; buf = "" }
-    else if (index(x, delim ")") == 1) { delim = ""; buf = ""; print substr(x, length(delim) + 2) }
+    else if (x ~ ("^" delim "[ \t]*\\)")) { delim = ""; buf = ""; sub(/^[A-Za-z0-9_]+[ \t]*\)/, "", x); print x }
     next
   }
   inq {
     buf = buf $0 "\n"
     if ($0 ~ /\$\(|`/) print
-    if (dq($0) % 2) { inq = 0; buf = ""; sub(/^([^"\\]|\\.)*"/, ""); print }
+    inq = scan($0, 1)
+    if (closeat) { buf = ""; print substr($0, closeat + 1) }
     next
   }
   {
@@ -420,8 +434,7 @@ RUN_SRC=$(printf '%s\n' "$CMD" | awk '
       delim = substr(line, RSTART, RLENGTH); sub(/^.*<<-?[ \t]*["'"'"']/, "", delim); sub(/["'"'"'][ \t]*$/, "", delim)
       next
     }
-    t = line; gsub(/'"'"'[^'"'"']*'"'"'/, "", t); sub(/(^|[ \t])#.*$/, "", t)
-    if (dq(t) % 2) inq = 1
+    inq = scan(line, 0)
   }
   END { if (delim != "" || inq) printf "%s", buf }')
 RUN_SEG=$(printf '%s' "$RUN_SRC" | sed -E 's/\|\||&&|[|;&]/\n/g')
@@ -431,7 +444,7 @@ fi
 RUN_LINES=$(printf '%s\n' "$RUN_SEG" | grep -E "$SCRIPT_RUN" \
   | grep -vE '^[[:space:]]*(git|gh|glab)([[:space:]]|$)' \
   ; printf '%s\n' "$RUN_SEG" | grep -E '^[[:space:]]*git([[:space:]]|$)' | grep -E '(^|[[:space:]])(bisect|foreach|filter-branch|--exec|-x)([[:space:]=]|$)|[[:space:]]-c +alias\.' \
-    | grep -E "$SCRIPT_RUN")
+    | tr "\"'" '  ' | grep -E "$SCRIPT_RUN")
 RUN_LINES=$(printf '%s\n' "$RUN_LINES" | grep -v '^[[:space:]]*$' \
   | grep -vE '(^|[[:space:]/])python[0-9.]*( +-[A-Za-z]+( +[^-[:space:]][^[:space:]]*)?)* +-m +(pytest|py_compile|compileall|mypy|black|ruff|flake8|pylint|isort)([[:space:]]|$)|(^|[[:space:]/])node( +-[A-Za-z-]+)* +(--check|-c)([[:space:]]|$)|(^|[[:space:]/])(bash|sh|zsh)( +-[A-Za-z]+)* +-n([[:space:]]|$)')
 if [ -n "$RUN_LINES" ]; then
