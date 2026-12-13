@@ -383,7 +383,7 @@ pushed_script() {
 # - строка, где первое слово git, gh или glab (`git commit -m "… bash x.sh"`), кроме `git bisect run`, `submodule foreach`,
 #   `filter-branch`, `--exec`, `-x` и псевдонимов через `-c`: они запускают команду;
 # - сообщение на git/gh-строке: `-m|--message|--body|--title "…"` без `$(`, тело `$(cat <<'EOF' … EOF)` с разделителем
-#   в кавычках (закрывает и `EOF)`, `EOF )`) и следующие строки незакрытых `"…"` (кавычки считаются как в шелле: внутри `'…'`, после `#` и с `\` не в счёт).
+#   в кавычках (закрывает и `EOF)`, `EOF ;)` — разделитель и любой знак не из имени) и следующие строки незакрытых `"…"` (кавычки считаются как в шелле: внутри `'…'`, после `#` и с `\` не в счёт).
 #   Строка с `$(`, `$'…'` или обратной кавычкой (кроме `$(cat <<'EOF'`) пропуск не открывает, а внутри пропуска
 #   закрывает его и возвращает строки в проверку: кавычки там вложенные, и шелл выполнит подстановку. Пропуск, который
 #   так и не закрылся до конца команды, тоже возвращает строки в проверку;
@@ -409,15 +409,21 @@ RUN_SRC=$(printf '%s\n' "$CMD" | awk -v sq="'" '
     }
     return st
   }
+  # Содержимое каждой подстановки — отдельной строкой: `git commit -m "x $(./clean.sh)"` запускает скрипт.
+  function subs(t,   i, n, k, parts) {
+    u = t
+    while ((i = index(u, "$(")) > 0) { u = substr(u, i + 2); print u }
+    n = split(t, parts, "`"); for (k = 2; k <= n; k += 2) print parts[k]
+  }
   delim != "" {
     buf = buf $0 "\n"; x = $0; gsub(/^[ \t]+|[ \t]+$/, "", x)
     if (x == delim) { delim = ""; buf = "" }
-    else if (x ~ ("^" delim "[ \t]*\\)")) { delim = ""; buf = ""; sub(/^[A-Za-z0-9_]+[ \t]*\)/, "", x); print x }
+    else if (x ~ ("^" delim "([^A-Za-z0-9_]|$)")) { delim = ""; buf = ""; x = substr(x, length(delim) + 1); print x; subs(x) }
     next
   }
   inq {
     buf = buf $0 "\n"
-    if ($0 ~ /\$\(|\$'"'"'|`/) { printf "%s", buf; buf = ""; inq = 0; next }
+    if ($0 ~ /\$\(|\$'"'"'|`/) { printf "%s", buf; buf = ""; inq = 0; subs($0); next }
     inq = scan($0, 1)
     if (closeat) { buf = ""; print substr($0, closeat + 1) }
     next
@@ -430,6 +436,7 @@ RUN_SRC=$(printf '%s\n' "$CMD" | awk -v sq="'" '
       gsub(/(-m|--message|--body|--title)[ =]+'"'"'[^'"'"']*'"'"'/, "-m MSG", line)
     }
     print line
+    subs(line)
     if (!git) next
     if (match(line, /\$\([ \t]*cat[ \t]*<<-?[ \t]*["'"'"'][A-Za-z_][A-Za-z0-9_]*["'"'"'][ \t]*$/)) {
       delim = substr(line, RSTART, RLENGTH); sub(/^.*<<-?[ \t]*["'"'"']/, "", delim); sub(/["'"'"'][ \t]*$/, "", delim)

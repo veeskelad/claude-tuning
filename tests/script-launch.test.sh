@@ -102,6 +102,17 @@ check ask "git commit -m \"line one
 \$(echo 'x\"')
 python3 $D
 echo \"ok\"" 'substitution on a continuation line ends the skip'
+check ask "git commit -m \"\$(cat <<'EOF'
+msg
+EOF ;)\"
+python3 $D
+EOF" 'heredoc closed by EOF with a semicolon'
+check ask "git commit -m \"x \$(python3 $D)\"" 'substitution inside a commit message runs'
+check ask "git commit -m \"x \`python3 $D\`\"" 'backticks inside a commit message run'
+check ask "git commit -m \"x \$($tmp/clean.sh)\"" 'script path inside a substitution in a message'
+check ask "gh pr create --title t --body \"\$(python3 $D)\"" 'substitution inside a PR body'
+check ask "echo \"\$($tmp/clean.sh)\"" 'script path inside a substitution after echo'
+check allow "git commit -m \"Use \`make\` then python3 $D\"" 'backticks around another word'
 check allow "npm pkg set scripts.clean=\"python3 $D\"" 'npm script text is not a launch'
 check allow "docker run --rm -e CMD=\"python3 $D\" alpine true" 'environment value is not a launch'
 
