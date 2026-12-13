@@ -25,7 +25,9 @@ check allow 'cat /etc/letsencrypt/live/example.com/fullchain.pem' 'public chain 
 check allow 'head -3 ca.pem' 'CA certificate by name'
 check allow 'cat client-cert.pem' 'name ends in -cert.pem'
 check deny 'openssl x509 -in cert.pem -noout -dates; cat privkey.pem' 'certificate check next to the key'
-check deny 'openssl x509 -in cert.pem -subj $(cat privkey.pem )' 'key read in a substitution next to openssl x509'
+check deny 'openssl x509 -in cert.pem -subj $(cat privkey.pem)' 'key read in a substitution next to openssl x509'
+check deny 'echo $(cat privkey.pem)' 'key read in a substitution'
+check deny 'echo `cat ~/.ssh/id_rsa`' 'key read in backticks'
 check allow "grep -nE 'ca.pem|schedule' deploy.yaml" 'pem in the search pattern, not a path'
 check deny "grep -n BEGIN privkey.pem" 'search inside a key file'
 

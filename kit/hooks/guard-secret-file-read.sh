@@ -64,7 +64,7 @@ SAFE='\.example|\.sample|\.template|\.tpl|\.dist|\.pub( |$)|\.md( |$)'
 
 # SOFT судим только по путеподобным аргументам: слово `secret` чаще стоит в шаблоне поиска,
 # чем в имени файла (`grep -rn "secret" src/` вопроса не заслуживает).
-paths=$(printf '%s' "$cmd" | tr ' =' '\n\n' | tr -d "\"'" \
+paths=$(printf '%s' "$cmd" | tr ' =' '\n\n' | tr -d "\"'()\`" \
         | grep -E '/|^\.|\.[A-Za-z0-9]+$' | tr '\n' ' ' | tr 'A-Z' 'a-z')
 has_path() { printf ' %s' "$paths" | grep -Eq "$1"; }
 
@@ -105,7 +105,7 @@ while IFS= read -r seg; do
   # сертификата). -text, -pubkey и -out тоже: всё это публичная часть.
   # Подстановка в том же сегменте (`$(cat key.pem)`) — отдельное чтение, такой сегмент не пропускаем.
   printf '%s' "$seg_low" | grep -Eq '(^| )openssl +x509( |$)' && ! printf '%s' "$seg" | grep -q '\$(\|`' && continue
-  seg_paths=" $(printf '%s' "$seg" | tr ' =' '\n\n' | tr -d "\"'" \
+  seg_paths=" $(printf '%s' "$seg" | tr ' =' '\n\n' | tr -d "\"'()\`" \
                 | grep -E '/|^\.|\.[A-Za-z0-9]+$' | tr '\n' ' ' | tr 'A-Z' 'a-z') "
   # Публичные сертификаты по имени (13.12.2026): fullchain.pem, cert.pem, chain.pem, ca.pem, *-cert.pem. privkey.pem и
   # прочие *.pem по-прежнему считаются ключом.
