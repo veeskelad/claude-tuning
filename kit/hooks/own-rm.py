@@ -275,7 +275,9 @@ def check_remote(ctx, paths, start, text):
     allp = [p for p, _ in paths] + extra
     # `~` раскрывает внешняя оболочка, как у самого rm: под sudo $HOME другой.
     args = " ".join('"$HOME"/' + shlex.quote(p[2:]) if p.startswith("~/") else shlex.quote(p) for p in allp)
-    loop = 'for f; do echo "@$(stat -c "%W|%F" -- "$f" 2>/dev/null)"; done'
+    # Нет файла — `@-`; есть, но stat не ответил (BSD stat на macOS без -c, нет прав) — пустая строка, и тогда вопрос.
+    loop = ('for f; do if [ -e "$f" ] || [ -L "$f" ]; then echo "@$(stat -c "%W|%F" -- "$f" 2>/dev/null)"; '
+            'else echo "@-"; fi; done')
     inner = f"sh -c {shlex.quote(loop)} _ {args}"
     if ctx["sudo"]:
         inner = "sudo -n " + inner
@@ -301,8 +303,10 @@ def check_remote(ctx, paths, start, text):
 
     for p, _ in paths:
         line = st[p]
-        if not line:
+        if line == "-":
             continue  # нет такого файла: rm -f ничего не сделает
+        if not line:
+            raise No(f"{p} на {where}: stat не ответил")
         b, _, kind = line.partition("|")
         if "link" in kind:
             raise No(f"{p} на {where}: ссылка")

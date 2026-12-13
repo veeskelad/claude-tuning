@@ -45,11 +45,11 @@ def targets(cmd, m):
     return out
 
 
-def is_active(host, ssh, unit, user):
+def is_active(host, ssh, unit, user, left=10):
     q = "systemctl " + ("--user " if user else "") + "is-active " + shlex.quote(unit)
     argv = (["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"] + list(ssh) + [host, q]) if host else ["sh", "-c", q]
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=max(1, min(10, left)))
     except subprocess.TimeoutExpired:
         return "нет ответа"
     return (r.stdout.strip().splitlines() or ["нет ответа"])[-1]
@@ -72,12 +72,18 @@ def main():
     if not any(h for h, *_ in found) and not os.path.exists("/run/systemd/system"):
         return  # на этой машине нет systemd (Мак)
     notes, bad = [], False
-    deadline = time.time() + 15
+    # Всё вместе не дольше 25 с: хук с таймаутом 30 с, убитый по таймауту, агенту ничего не скажет.
+    start = time.time()
+    left = lambda: 25 - (time.time() - start)
     for host, ssh, unit, user in found[:5]:
-        state = is_active(host, ssh, unit, user)
-        while state in ("activating", "reloading", "deactivating") and time.time() < deadline:
+        if left() < 1:
+            notes.append(f"{unit}: не успел проверить")
+            bad = True
+            continue
+        state = is_active(host, ssh, unit, user, left())
+        while state in ("activating", "reloading", "deactivating") and left() > 3 and time.time() - start < 15:
             time.sleep(2)
-            state = is_active(host, ssh, unit, user)
+            state = is_active(host, ssh, unit, user, left())
         where = f"{unit} на {host}" if host else unit
         notes.append(f"{where}: {state}")
         bad = bad or state != "active"

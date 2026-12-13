@@ -357,8 +357,9 @@ $a
 EOF
   done
 }
-# Скрипт из git без правок, чей последний коммит уже в удалённой ветке (13.12.2026): его код прошёл MR или ревью, это
-# инструмент проекта, а не набросок агента. Набросок (48 218 файлов в сентябре) не закоммичен или правлен — вопрос.
+# Скрипт из git без правок, чей последний коммит уже в основной ветке origin (13.12.2026): его код прошёл MR или ревью,
+# это инструмент проекта, а не набросок агента. Своя запушенная ветка не в счёт: агент пушит её сам. Набросок (48 218
+# файлов в сентябре) не закоммичен, правлен или есть только в ветке задачи — вопрос.
 pushed_script() {
   local d n c
   d=$(cd -P "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
@@ -366,15 +367,23 @@ pushed_script() {
   git -C "$d" ls-files --error-unmatch -- "$n" >/dev/null 2>&1 || return 1
   git -C "$d" diff --quiet HEAD -- "$n" 2>/dev/null || return 1
   c=$(git -C "$d" log -1 --format=%H -- "$n" 2>/dev/null) && [ -n "$c" ] || return 1
-  [ -n "$(git -C "$d" branch -r --contains "$c" 2>/dev/null | head -1)" ]
+  for ref in origin/HEAD origin/main origin/master; do
+    git -C "$d" rev-parse -q --verify "refs/remotes/$ref^{commit}" >/dev/null 2>&1 || continue
+    git -C "$d" merge-base --is-ancestor "$c" "$ref" 2>/dev/null
+    return
+  done
+  return 1
 }
-# Запуск, а не упоминание (13.12.2026): файл скрипта считаем, только если его запускает интерпретатор или он сам стоит
-# первым словом. `grep … safety-guard.sh`, `sed -n … rebuild.py`, `cat x.py` его не запускают.
-SCRIPT_RUN='(^|[[:space:]])(sudo +)?(python[0-9.]*|node|deno|bun|tsx|ts-node|bash|sh|zsh|ruby|perl|pwsh)( +-[A-Za-z]+)* +[^-[:space:]"'"'"'][^[:space:]"'"'"']*\.(py|js|mjs|cjs|ts|sh|bash|zsh|rb|pl|ps1)([[:space:]]|$)|^[[:space:]]*(sudo +)?(\./|/|~/)[^[:space:]"'"'"']+\.(py|js|mjs|cjs|ts|sh|bash|zsh|rb|pl|ps1)([[:space:]]|$)'
-if printf '%s' "$SCAN" | grep -qE "$INTERP"; then
+# Запуск, а не упоминание (13.12.2026): файлы скриптов берём только из строк, где есть интерпретатор или скрипт стоит
+# первым словом (после sudo, nohup, env, time и их параметров). `sed -n … rebuild.py`, `git add x.sh`, а также
+# `grep … x.sh` и `cat x.py` (читающие, их нет в SCAN_LINES) его не запускают. В такой строке смотрим все файлы-скрипты,
+# в кавычках тоже: `python3 "x.py"`, `bash -c "python3 x.py"`, `python3 -W ignore x.py`, `python3 runner.py danger.sh`.
+SCRIPT_EXT='\.(py|js|mjs|cjs|ts|sh|bash|zsh|rb|pl|ps1)'
+SCRIPT_RUN="$INTERP"'|^[[:space:]]*(((sudo|doas|nohup|time|env|nice|exec|command|timeout|gtimeout|caffeinate)|-[A-Za-z-]+(=[^[:space:]]*)?( +[A-Za-z0-9_.@-]+)?|[0-9.]+[smh]?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:space:]]+)*["'"'"']?(\./|/|~/)[^[:space:]"'"'"']+'"$SCRIPT_EXT"'(["'"'"'[:space:]]|$)'
+RUN_LINES=$(printf '%s\n' "$SCAN_LINES" | grep -E "$SCRIPT_RUN")
+if [ -n "$RUN_LINES" ]; then
   HCWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
-  # В строке, которая запускает скрипт, смотрим все файлы-скрипты: `python3 runner.py danger.sh` может запустить второй.
-  for f in $(printf '%s\n' "$SCAN_LINES" | grep -E "$SCRIPT_RUN" | grep -oE '[^[:space:]"'"'"']+\.(py|js|mjs|cjs|ts|sh|bash|zsh|rb|pl|ps1)([[:space:]]|$)'); do
+  for f in $(printf '%s\n' "$RUN_LINES" | grep -oE '[^[:space:]"'"'"']+'"$SCRIPT_EXT"'(["'"'"'[:space:]]|$)' | tr -d "\"'"); do
     p=$f
     case "$p" in
       /*) ;;
@@ -384,7 +393,7 @@ if printf '%s' "$SCAN" | grep -qE "$INTERP"; then
     # Сам страж перечисляет шаблоны удаления и иначе ловил бы себя: `… | bash safety-guard.sh` при проверке.
     [ "$p" -ef "${BASH_SOURCE[0]}" ] && continue
     if [ -f "$p" ] && grep -qE "$DEL_RE" "$p" 2>/dev/null && ! reviewed "$p" && ! tmp_test "$p" && ! pushed_script "$p"; then
-      emit ask "⚠️ Скрипт $f удаляет файлы, и он не из git (или правлен, или не отправлен). Посмотри, какие папки он трогает. Скрипт проекта из git без правок проходит сам."
+      emit ask "⚠️ Скрипт $f удаляет файлы, и его нет в основной ветке origin без правок. Посмотри, какие папки он трогает. Скрипт проекта, уже влитый в main и не правленый, проходит сам."
     fi
   done
   if printf '%s' "$ORIGINAL_CMD" | grep -qE 'shutil\.rmtree|os\.(remove|unlink|rmdir|removedirs)\(|\.unlink\(|\.(rm|rmSync|unlinkSync|rmdirSync)\(|Remove-Item'; then
@@ -419,9 +428,11 @@ merged_branches_only() {
     merged_branch_seg "$seg" || return 1
   done <<< "$BRANCH_SEG"
   [ "$n" -gt 0 ] || { BRANCH_WHY="не нашёл команду удаления ветки"; return 1; }
-  if [ "$n" -gt 0 ] && printf '%s\n' "$SCAN_LINES" | grep -qE '^[[:space:]]*(cd|pushd)[[:space:]]' \
-    && printf '%s\n' "$BRANCH_SEG" | grep -qvE 'git +-C +'; then
-    BRANCH_WHY="в команде есть cd, а у git branch нет -C <папка>"
+  # С cd или pushd в команде (в любом месте: `{ cd x; …; }`, `if cd x`) папку считает шелл после перехода, а страж — от
+  # папки сессии. Поэтому тогда у каждой git branch нужен -C с полным путём.
+  if printf '%s\n' "$SCAN_LINES" | grep -qE '(^|[^[:alnum:]_.-])(cd|pushd)([[:space:]]|$)' \
+    && printf '%s\n' "$BRANCH_SEG" | grep -qvE '^ *git +-C +(/|~/|~ )'; then
+    BRANCH_WHY="в команде есть cd, а у git branch нет -C <полный путь>"
     return 1
   fi
 }
