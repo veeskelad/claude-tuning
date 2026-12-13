@@ -67,6 +67,20 @@ check allow "git commit -m \"Add cleanup
 
 Run python3 $D to drop old builds\"" 'multi-line commit message'
 check allow "gh pr create --title x --body \"Run python3 $D first\"" 'PR body names the script'
+check ask "git commit -m \"\$(cat <<'EOF'
+msg
+EOF)\"
+python3 $D" 'heredoc closed by EOF) hides nothing after it'
+check ask "git commit -m 'fix \"quote'
+python3 $D" 'double quote inside single quotes does not open a message'
+check ask "git log --format='%h \"%s' -1
+python3 $D" 'double quote inside a format string'
+check ask "git status # \"note
+python3 $D" 'double quote in a comment'
+check ask "git commit -m \"line one
+line two\" && python3 $D" 'command after the closing quote'
+check ask "git submodule foreach 'python3 $D'" 'submodule foreach runs the script'
+check allow "git commit -m \"build & run python3 $D\"" 'ampersand inside a commit message'
 check allow "python3 -m mypy $D" 'type check'
 check allow "python3 -m ruff check $D" 'linter'
 check allow "node --check $tmp/clean.js" 'node syntax check'
