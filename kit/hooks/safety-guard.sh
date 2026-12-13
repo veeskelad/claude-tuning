@@ -381,7 +381,7 @@ pushed_script() {
 # `python3 runner.py danger.sh`. Строки режем и по одиночному `&`: `git status & python3 x.py` — два запуска.
 # Не запуск:
 # - строка, где первое слово git, gh или glab (`git commit -m "… bash x.sh"`), кроме `git bisect run`, `submodule foreach`,
-#   `filter-branch`, `--exec`, `-x` и псевдонимов через `-c`: они запускают команду;
+#   `filter-branch`, `--exec`, `-x` и `-c` с псевдонимом, pager, editor, sshCommand, fsmonitor: они запускают команду;
 # - сообщение на git/gh-строке: `-m|--message|--body|--title "…"` без `$(`, тело `$(cat <<'EOF' … EOF)` с разделителем
 #   в кавычках (закрывает и `EOF)`, `EOF ;)` — разделитель и любой знак не из имени) и следующие строки незакрытых `"…"` (кавычки считаются как в шелле: внутри `'…'`, после `#` и с `\` не в счёт).
 #   Строка с `$(`, `$'…'` или обратной кавычкой (кроме `$(cat <<'EOF'`) пропуск не открывает, а внутри пропуска
@@ -409,16 +409,16 @@ RUN_SRC=$(printf '%s\n' "$CMD" | awk -v sq="'" '
     }
     return st
   }
-  # Содержимое каждой подстановки — отдельной строкой: `git commit -m "x $(./clean.sh)"` запускает скрипт.
+  # Содержимое каждой подстановки (`$(…)`, `<(…)`, `>(…)`, обратные кавычки) — отдельной строкой: `git commit -m "x $(./clean.sh)"` запускает скрипт.
   function subs(t,   i, n, k, parts) {
     u = t
-    while ((i = index(u, "$(")) > 0) { u = substr(u, i + 2); print u }
+    while (match(u, /[$<>]\(/)) { u = substr(u, RSTART + 2); print u }
     n = split(t, parts, "`"); for (k = 2; k <= n; k += 2) print parts[k]
   }
   delim != "" {
     buf = buf $0 "\n"; x = $0; gsub(/^[ \t]+|[ \t]+$/, "", x)
     if (x == delim) { delim = ""; buf = "" }
-    else if (x ~ ("^" delim "([^A-Za-z0-9_]|$)")) { delim = ""; buf = ""; x = substr(x, length(delim) + 1); print x; subs(x) }
+    else if (x ~ ("^" delim "([^A-Za-z0-9_]|$)")) { x = substr(x, length(delim) + 1); delim = ""; buf = ""; print x; subs(x) }
     next
   }
   inq {
@@ -451,7 +451,7 @@ if ! printf '%s' "$RUN_SRC" | grep -Eq '\$\(|<\(|>\(|`'; then
 fi
 RUN_LINES=$(printf '%s\n' "$RUN_SEG" | grep -E "$SCRIPT_RUN" \
   | grep -vE '^[[:space:]]*(git|gh|glab)([[:space:]]|$)' \
-  ; printf '%s\n' "$RUN_SEG" | grep -E '^[[:space:]]*git([[:space:]]|$)' | grep -E '(^|[[:space:]])(bisect|foreach|filter-branch|--exec|-x)([[:space:]=]|$)|[[:space:]]-c +alias\.' \
+  ; printf '%s\n' "$RUN_SEG" | grep -E '^[[:space:]]*git([[:space:]]|$)' | grep -E '(^|[[:space:]])(bisect|foreach|filter-branch|--exec|-x)([[:space:]=]|$)|[[:space:]]-c +[^[:space:]]*(alias\.|[pP]ager|[eE]ditor|[sS]sh[cC]ommand|[fF]s[mM]onitor)' \
     | tr "\"'" '  ' | grep -E "$SCRIPT_RUN")
 RUN_LINES=$(printf '%s\n' "$RUN_LINES" | grep -v '^[[:space:]]*$' \
   | grep -vE '(^|[[:space:]/])python[0-9.]*( +-[A-Za-z]+( +[^-[:space:]][^[:space:]]*)?)* +-m +(pytest|py_compile|compileall|mypy|black|ruff|flake8|pylint|isort)([[:space:]]|$)|(^|[[:space:]/])node( +-[A-Za-z-]+)* +(--check|-c)([[:space:]]|$)|(^|[[:space:]/])(bash|sh|zsh)( +-[A-Za-z]+)* +-n([[:space:]]|$)')

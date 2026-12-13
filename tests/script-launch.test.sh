@@ -113,6 +113,8 @@ check ask "git commit -m \"x \$($tmp/clean.sh)\"" 'script path inside a substitu
 check ask "gh pr create --title t --body \"\$(python3 $D)\"" 'substitution inside a PR body'
 check ask "echo \"\$($tmp/clean.sh)\"" 'script path inside a substitution after echo'
 check allow "git commit -m \"Use \`make\` then python3 $D\"" 'backticks around another word'
+check ask "git diff --no-index <(python3 $D) /dev/null" 'process substitution on a git line'
+check ask "git -c core.pager='python3 $D' log" 'git pager runs the script'
 check allow "npm pkg set scripts.clean=\"python3 $D\"" 'npm script text is not a launch'
 check allow "docker run --rm -e CMD=\"python3 $D\" alpine true" 'environment value is not a launch'
 
