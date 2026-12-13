@@ -204,7 +204,7 @@ def tuning_nudge(timeout=90):
             'Скажи /self-tune — повторы станут правилами, каждая правка с копией и журналом.']
 
 
-def show():
+def show(brief=False):
     if os.environ.get('CLAUDE_CODE_ENTRYPOINT', '').startswith('sdk'):
         return  # claude -p: сводка в автоматическом прогоне не нужна
     today = datetime.now().strftime('%Y-%m-%d')
@@ -219,6 +219,10 @@ def show():
     if EMPTY.search(text) and '## Чек-листы' not in text and '## Подстройка' not in text:
         return  # пустая сводка — не шуметь
     lines = text.rstrip('\n').split('\n')
+    if brief:  # агенту сводка не нужна, человеку — строка-ссылка; полностью — /morning
+        head = next((l.lstrip('# ').strip() for l in lines if l.startswith('## ')), DIGEST.name)
+        print(f'🌅 Утренняя сводка готова ({head}): {DIGEST} — показать: /morning')
+        return
     tail = f'\n… ещё {len(lines) - SHOW_LINES} строк: {DIGEST}' if len(lines) > SHOW_LINES else ''
     print('\n'.join(lines[:SHOW_LINES]) + tail)
 
@@ -227,10 +231,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('mode', choices=['evening', 'morning', 'show'])
     ap.add_argument('--no-tier', action='store_true', help='evening без handoff-tier.py')
+    ap.add_argument('--brief', action='store_true', help='show: одна строка-ссылка вместо сводки')
     a = ap.parse_args()
     if a.mode == 'show':
         try:  # хук SessionStart: сбой сводки не мешает старту сессии
-            show()
+            show(a.brief)
         except Exception:
             pass
         return 0

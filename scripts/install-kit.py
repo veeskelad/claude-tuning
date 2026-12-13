@@ -456,9 +456,13 @@ def merge_settings(kit):
     cur = json.load(open(path)) if os.path.exists(path) else {}
     snip = json.load(open(f"{kit}/settings.snippet.json"))
     new = json.loads(json.dumps(cur))
+    # 3.9: окно сжатия задаёт autoCompactWindow (400k на моделях с окном 1M). Прежний процент набора (60) на окне 1M
+    # сжимал на ~600k и держал контекст огромным на каждом вызове; чужое значение не трогаем.
+    if new.get("env", {}).get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE") == "60":
+        del new["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]
     for k, v in snip.get("env", {}).items():
         new.setdefault("env", {}).setdefault(k, v)
-    for k in ("worktree", "attribution"):
+    for k in ("worktree", "attribution", "autoCompactWindow"):
         if k in snip:
             new.setdefault(k, snip[k])
     added = 0

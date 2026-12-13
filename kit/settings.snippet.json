@@ -1,7 +1,8 @@
 {
   "_comment": "Что install-kit.py вливает в ~/.claude/settings.json. Существующие ключи и хуки не перезаписываются: хук добавляется, только если такой команды в событии ещё нет.",
+  "autoCompactWindow": 400000,
   "env": {
-    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60",
+    "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "100000",
     "ENABLE_TOOL_SEARCH": "auto:5",
     "CLAUDE_GUARD_SKIP_SECRETS": "1"
   },
