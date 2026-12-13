@@ -23,6 +23,7 @@ D="$tmp/clean.py"
 printf 'import shutil\nshutil.rmtree("/nonexistent")\n' >"$D"
 cp "$D" "$tmp/clean.sh"
 cp "$D" "$tmp/clean.ts"
+cp "$D" "$tmp/clean.js"
 check ask "python3 $D" 'plain launch'
 check ask "python3 \"$D\"" 'quoted path'
 check ask "python3 -W ignore $D" 'flag with a value'
@@ -49,6 +50,26 @@ check ask "timeout 0.5 python3 $D" 'fractional timeout'
 check ask "python3 -m pdb $D" 'python -m pdb runs the file'
 check ask "python3 -m cProfile $D" 'python -m cProfile runs the file'
 check allow "python3 -W ignore -m pytest $D" 'pytest after a flag with a value'
+check ask "git status & python3 $D" 'single & splits the line'
+check ask "python3 -m pytest -q & python3 $D" 'pytest exemption does not cover the next command'
+check ask "bash -n $tmp/clean.sh & bash $tmp/clean.sh" 'bash -n does not cover the next command'
+check ask "git bisect run python3 $D" 'git bisect run runs the script'
+check ask "git commit -m \"x
+\$(python3 $D)
+\"" 'substitution inside a multi-line commit message runs'
+check allow "git commit -m \"\$(cat <<'EOF'
+Add cleanup
+
+Run python3 $D to drop old builds
+EOF
+)\"" 'commit message from a quoted heredoc'
+check allow "git commit -m \"Add cleanup
+
+Run python3 $D to drop old builds\"" 'multi-line commit message'
+check allow "gh pr create --title x --body \"Run python3 $D first\"" 'PR body names the script'
+check allow "python3 -m mypy $D" 'type check'
+check allow "python3 -m ruff check $D" 'linter'
+check allow "node --check $tmp/clean.js" 'node syntax check'
 check allow "sed -n 1p $D" 'sed reads the file'
 check allow "git add $D" 'git add does not run it'
 check allow "git commit -m \"fix clean.py for bash users\"" 'commit message names the script and bash'

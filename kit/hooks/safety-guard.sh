@@ -378,14 +378,46 @@ pushed_script() {
 # интерпретатор (где угодно: `npx tsx x.ts`, `docker compose run app python3 x.py`, `timeout 0.5 python3 x.py`) или
 # первое слово — путь к скрипту, `source` или `.` (после sudo, nohup, env, time, `(`, `{`, if/then/do, xargs, watch и
 # их параметров). В такой строке смотрим все файлы-скрипты, в кавычках тоже: `python3 "x.py"`, `bash -c "python3 x.py"`,
-# `python3 runner.py danger.sh`. Не запуск: строка, где первое слово git, gh или glab (`git commit -m "… bash x.sh"`),
-# `python3 -m pytest|py_compile|compileall` (файлы для них данные) и `bash -n` (только синтаксис). `sed -n … x.py` и
-# `git add x.sh` интерпретатора не содержат.
+# `python3 runner.py danger.sh`. Строки режем и по одиночному `&`: `git status & python3 x.py` — два запуска.
+# Не запуск:
+# - строка, где первое слово git, gh или glab (`git commit -m "… bash x.sh"`), кроме `git bisect run`, `--exec`, `-x`
+#   и псевдонимов через `-c`: они запускают команду;
+# - продолжение сообщения на git/gh-строке: тело `$(cat <<'EOF' … EOF)` с разделителем в кавычках и следующие строки
+#   незакрытых `"…"`. Строка с `$(` или обратной кавычкой внутри `"…"` остаётся в проверке: шелл её выполнит;
+# - `python3 -m pytest|py_compile|compileall|mypy|black|ruff|flake8|pylint|isort`, `node --check|-c` и `bash -n`.
+#   pytest импортирует названный файл и выполнит его верхний уровень: это сознательная уступка, иначе каждый прогон
+#   тестов, которые убирают за собой временную папку, получал бы вопрос, а в bypass — отказ.
+# `sed -n … x.py` и `git add x.sh` интерпретатора не содержат.
 SCRIPT_EXT='\.(py|js|mjs|cjs|ts|sh|bash|zsh|rb|pl|ps1)'
 RUN_LEAD='(sudo|doas|nohup|time|env|nice|exec|command|timeout|gtimeout|caffeinate|xargs|watch|if|then|do|else|elif|while|until|!|\(|\{|uv +run|poetry +run|pipenv +run|-[A-Za-z-]+(=[^[:space:]]*)?( +[A-Za-z0-9_.@-]+)?|[0-9.]+[smh]?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)'
-SCRIPT_RUN="$INTERP"'|/(python[0-9.]*|node|deno|bun|tsx|ts-node|bash|sh|zsh|ruby|perl|pwsh|powershell)([[:space:]]|$)|^[[:space:]]*('"$RUN_LEAD"'[[:space:]]*)*["'"'"']?(source|\.|(\./|/|~/|[A-Za-z0-9_.-]+/)[^[:space:]"'"'"']*'"$SCRIPT_EXT"')([]"'"'"'[:space:]);}]|$)'
-RUN_LINES=$(printf '%s\n' "$SCAN_LINES" | grep -E "$SCRIPT_RUN" \
-  | grep -vE '^[[:space:]]*(git|gh|glab)([[:space:]]|$)|(^|[[:space:]/])python[0-9.]*( +-[A-Za-z]+( +[^-[:space:]][^[:space:]]*)?)* +-m +(pytest|py_compile|compileall)([[:space:]]|$)|(^|[[:space:]/])(bash|sh|zsh)( +-[A-Za-z]+)* +-n([[:space:]]|$)')
+SCRIPT_RUN="$INTERP"'|[/(`](python[0-9.]*|node|deno|bun|tsx|ts-node|bash|sh|zsh|ruby|perl|pwsh|powershell)([[:space:]]|$)|^[[:space:]]*('"$RUN_LEAD"'[[:space:]]*)*["'"'"']?(source|\.|(\./|/|~/|[A-Za-z0-9_.-]+/)[^[:space:]"'"'"']*'"$SCRIPT_EXT"')([]"'"'"'[:space:]);}]|$)'
+RUN_SRC=$(printf '%s\n' "$CMD" | awk '
+  function dq(t) { gsub(/\\\\/, "", t); gsub(/\\"/, "", t); return gsub(/"/, "", t) }
+  delim != "" { x = $0; gsub(/^[ \t]+|[ \t]+$/, "", x); if (x == delim) delim = ""; next }
+  inq {
+    if ($0 ~ /\$\(|`/) { print; next }
+    if (dq($0) % 2) { inq = 0; sub(/^([^"\\]|\\.)*"/, ""); print }
+    next
+  }
+  {
+    print
+    if ($0 !~ /(^|&&|;|\|\|)[ \t]*(git|gh|glab)[ \t]/) next
+    if (match($0, /\$\([ \t]*cat[ \t]*<<-?[ \t]*["'"'"'][A-Za-z_][A-Za-z0-9_]*["'"'"'][ \t]*$/)) {
+      delim = substr($0, RSTART, RLENGTH); sub(/^.*<<-?[ \t]*["'"'"']/, "", delim); sub(/["'"'"'][ \t]*$/, "", delim)
+      next
+    }
+    if (dq($0) % 2) inq = 1
+  }')
+RUN_SEG=$(printf '%s' "$RUN_SRC" | sed -E 's/\|\||&&|[|;&]/\n/g')
+if ! printf '%s' "$RUN_SRC" | grep -Eq '\$\(|<\(|>\(|`'; then
+  RUN_SEG=$(printf '%s\n' "$RUN_SEG" | grep -Ev "$READ_ONLY")
+fi
+RUN_LINES=$(printf '%s\n' "$RUN_SEG" | grep -E "$SCRIPT_RUN" \
+  | grep -vE '^[[:space:]]*(git|gh|glab)([[:space:]]|$)' \
+  ; printf '%s\n' "$RUN_SEG" | grep -E '^[[:space:]]*git([[:space:]]|$)' | grep -E '(^|[[:space:]])(bisect|--exec|-x)([[:space:]=]|$)|[[:space:]]-c +alias\.' \
+    | grep -E "$SCRIPT_RUN")
+RUN_LINES=$(printf '%s\n' "$RUN_LINES" | grep -v '^[[:space:]]*$' \
+  | grep -vE '(^|[[:space:]/])python[0-9.]*( +-[A-Za-z]+( +[^-[:space:]][^[:space:]]*)?)* +-m +(pytest|py_compile|compileall|mypy|black|ruff|flake8|pylint|isort)([[:space:]]|$)|(^|[[:space:]/])node( +-[A-Za-z-]+)* +(--check|-c)([[:space:]]|$)|(^|[[:space:]/])(bash|sh|zsh)( +-[A-Za-z]+)* +-n([[:space:]]|$)')
 if [ -n "$RUN_LINES" ]; then
   HCWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
   for f in $(printf '%s\n' "$RUN_LINES" | grep -oE '[^[:space:]"'"'"'()]+'"$SCRIPT_EXT"'([]"'"'"'[:space:]);}]|$)' | tr -d "\"'();}"); do
