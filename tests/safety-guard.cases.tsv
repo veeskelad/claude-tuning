@@ -69,3 +69,23 @@ deny	ssh host 'git branch -D feature/x'
 deny	(git branch -D feature/x)
 deny	git -c core.pager=cat branch -D feature/x
 deny	git branch "-D" feature/x
+deny	sudo systemctl restart postgresql
+deny	ssh db1 sudo systemctl restart patroni
+deny	sudo systemctl restart docker
+deny	sudo systemctl restart sshd
+deny	sudo systemctl restart wg-quick@wg0
+deny	ssh my-server sudo reboot
+deny	git push --force origin main
+allow	sudo systemctl restart nginx
+allow	ssh my-server sudo systemctl restart myapp
+allow	last -x reboot
+allow	grep -nE "rename|drop database" notes.md
+allow	psql -h 127.0.0.1 -p 5432 -U app -d postgres -c "drop database app_test"
+allow	pkill -f stand; psql -h 127.0.0.1 -p 5432 -U app postgres -c "drop database app_test"
+deny	psql -h 127.0.0.1 -p 5432 -U app postgres -c "drop database app_test"; psql -c "drop database prod"
+deny	psql -h db.example.com -U app postgres -c "drop database app_test"
+deny	dropdb prod
+allow	dropdb -h 127.0.0.1 -p 5432 app_test
+deny	rm -rf ~/projects/old-site
+deny	ssh my-server rm -rf /srv/app/releases/old
+allow	rm -rf /tmp/build-cache && git diff main..HEAD --stat

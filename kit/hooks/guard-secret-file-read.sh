@@ -37,6 +37,9 @@ cmd=$(printf '%s' "$cmd" | awk '
     print line
   }')
 
+# Шаблон поиска в кавычках — текст, а не путь (13.12.2026): `grep -nE 'ca.pem|schedule' x.yaml` давал отказ «приватный
+# ключ» по слову ca.pem в шаблоне. Заменяем только литерал без $ и ` сразу после grep/rg и их флагов.
+cmd=$(printf '%s' "$cmd" | sed -E "s/(^|[^[:alnum:]_.-])((e|f)?grep|rg|ag)(( +-[A-Za-z]+)*) +'[^'\$\`]*'/\1\2\4 PATTERN/g; s/(^|[^[:alnum:]_.-])((e|f)?grep|rg|ag)(( +-[A-Za-z]+)*) +\"[^\"\$\`]*\"/\1\2\4 PATTERN/g")
 norm=" $(printf '%s' "$cmd" | tr '\n\t' '  ' | tr -s ' ') "
 low=$(printf '%s' "$norm" | tr 'A-Z' 'a-z')
 has() { printf '%s' "$low" | grep -Eq "$1"; }
@@ -98,9 +101,15 @@ while IFS= read -r seg; do
   seg_low=" $(printf '%s' "$seg" | tr 'A-Z' 'a-z' | tr -s ' ') "
   printf '%s' "$seg_low" | grep -Eq "$READ_VERB" || continue
   printf '%s' "$seg_low" | grep -Eq "$SAFE" && continue
+  # `openssl x509` печатает только сертификат: из файла с ключом он ключ не выводит (13.12.2026, проверка срока
+  # сертификата). -text, -pubkey и -out тоже: всё это публичная часть.
+  printf '%s' "$seg_low" | grep -Eq '(^| )openssl +x509( |$)' && continue
   seg_paths=" $(printf '%s' "$seg" | tr ' =' '\n\n' | tr -d "\"'" \
                 | grep -E '/|^\.|\.[A-Za-z0-9]+$' | tr '\n' ' ' | tr 'A-Z' 'a-z') "
-  if printf '%s' "$seg_paths" | grep -Eq "$HARD"; then verdict="deny"; break; fi
+  # Публичные сертификаты по имени (13.12.2026): fullchain.pem, cert.pem, chain.pem, ca.pem, *-cert.pem. privkey.pem и
+  # прочие *.pem по-прежнему считаются ключом.
+  hard_paths=$(printf '%s' "$seg_paths" | tr ' ' '\n' | grep -Ev '(^|/)(fullchain|cert|chain|ca|ca-bundle|ca-certificates|[a-z0-9_.-]+-cert|[a-z0-9_.-]+[._-]crt)\.pem$' | tr '\n' ' ')
+  if printf ' %s ' "$hard_paths" | grep -Eq "$HARD"; then verdict="deny"; break; fi
   # `set -a && . .env && set +a` — загрузка окружения, а не печать. Пропускаем, если в той же
   # команде нет печати переменных (env/printenv ловит guard-process-env-leak.sh).
   if printf '%s' "$seg_low" | grep -Eq '^ *(source|\.) +[^ ]+ *$' \

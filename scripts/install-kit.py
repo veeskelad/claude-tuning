@@ -465,6 +465,12 @@ def merge_settings(kit):
     for k in ("worktree", "attribution", "autoCompactWindow"):
         if k in snip:
             new.setdefault(k, snip[k])
+    # 3.9: страж Bash ходит по ssh (своё ли удаляется) и в gh (влит ли PR), 10 с ему мало. Хук, убитый по таймауту,
+    # Claude Code пропускает молча, поэтому прежние 10 с набора поднимаем до значения из snippet; чужое не трогаем.
+    for e in new.get("hooks", {}).get("PreToolUse", []):
+        for h in e.get("hooks", []):
+            if "safety-guard.sh" in h.get("command", "") and h.get("timeout") == 10:
+                h["timeout"] = 60
     added = 0
     for ev, entries in snip.get("hooks", {}).items():
         have = {hook_key(h) for e in new.setdefault("hooks", {}).get(ev, []) for h in e.get("hooks", [])}
