@@ -361,7 +361,7 @@ EOF
 # это инструмент проекта, а не набросок агента. Своя запушенная ветка не в счёт: агент пушит её сам. Набросок (48 218
 # файлов в сентябре) не закоммичен, правлен или есть только в ветке задачи — вопрос.
 pushed_script() {
-  local d n c
+  local d n c ref
   d=$(cd -P "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
   n=$(basename "$1")
   git -C "$d" ls-files --error-unmatch -- "$n" >/dev/null 2>&1 || return 1
@@ -374,16 +374,21 @@ pushed_script() {
   done
   return 1
 }
-# Запуск, а не упоминание (13.12.2026): файлы скриптов берём только из строк, где есть интерпретатор или скрипт стоит
-# первым словом (после sudo, nohup, env, time и их параметров). `sed -n … rebuild.py`, `git add x.sh`, а также
-# `grep … x.sh` и `cat x.py` (читающие, их нет в SCAN_LINES) его не запускают. В такой строке смотрим все файлы-скрипты,
-# в кавычках тоже: `python3 "x.py"`, `bash -c "python3 x.py"`, `python3 -W ignore x.py`, `python3 runner.py danger.sh`.
+# Запуск, а не упоминание (13.12.2026): файлы скриптов берём только из строк, которые что-то запускают: первое слово
+# (после sudo, nohup, env, time, `(`, `{`, if/then/do, xargs, watch, uv run и их параметров) — интерпретатор, в том
+# числе по пути (`.venv/bin/python`), `source`/`.` или путь к скрипту (`./x.sh`, `scripts/x.sh`). В такой строке
+# смотрим все файлы-скрипты, в кавычках тоже: `python3 "x.py"`, `bash -c "python3 x.py"`, `python3 -W ignore x.py`,
+# `python3 runner.py danger.sh`. Не запуск: `sed -n … x.py`, `git add x.sh`, `git commit -m "… bash x.sh"`, а ещё
+# `python3 -m <модуль>` (pytest, py_compile: файлы для них данные) и `bash -n` (только синтаксис).
 SCRIPT_EXT='\.(py|js|mjs|cjs|ts|sh|bash|zsh|rb|pl|ps1)'
-SCRIPT_RUN="$INTERP"'|^[[:space:]]*(((sudo|doas|nohup|time|env|nice|exec|command|timeout|gtimeout|caffeinate)|-[A-Za-z-]+(=[^[:space:]]*)?( +[A-Za-z0-9_.@-]+)?|[0-9.]+[smh]?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:space:]]+)*["'"'"']?(\./|/|~/)[^[:space:]"'"'"']+'"$SCRIPT_EXT"'(["'"'"'[:space:]]|$)'
-RUN_LINES=$(printf '%s\n' "$SCAN_LINES" | grep -E "$SCRIPT_RUN")
+RUN_LEAD='(sudo|doas|nohup|time|env|nice|exec|command|timeout|gtimeout|caffeinate|xargs|watch|if|then|do|else|elif|while|until|!|\(|\{|uv +run|poetry +run|pipenv +run|-[A-Za-z-]+(=[^[:space:]]*)?( +[A-Za-z0-9_.@-]+)?|[0-9]+[smh]?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)'
+RUN_PROG='(([^[:space:]"'"'"']*/)?(python[0-9.]*|node|deno|bun|tsx|ts-node|bash|sh|zsh|ruby|perl|pwsh|powershell)|source|\.)'
+SCRIPT_RUN='^[[:space:]]*('"$RUN_LEAD"'[[:space:]]*)*["'"'"']?('"$RUN_PROG"'|(\./|/|~/|[A-Za-z0-9_.-]+/)[^[:space:]"'"'"']*'"$SCRIPT_EXT"')([]"'"'"'[:space:]);}]|$)'
+RUN_LINES=$(printf '%s\n' "$SCAN_LINES" | grep -E "$SCRIPT_RUN" \
+  | grep -vE '(^|[[:space:]/])python[0-9.]*( +-[A-Za-z]+)* +-m[[:space:]]|(^|[[:space:]/])(bash|sh|zsh)( +-[A-Za-z]+)* +-n([[:space:]]|$)')
 if [ -n "$RUN_LINES" ]; then
   HCWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
-  for f in $(printf '%s\n' "$RUN_LINES" | grep -oE '[^[:space:]"'"'"']+'"$SCRIPT_EXT"'(["'"'"'[:space:]]|$)' | tr -d "\"'"); do
+  for f in $(printf '%s\n' "$RUN_LINES" | grep -oE '[^[:space:]"'"'"'()]+'"$SCRIPT_EXT"'([]"'"'"'[:space:]);}]|$)' | tr -d "\"'();}"); do
     p=$f
     case "$p" in
       /*) ;;
@@ -396,6 +401,8 @@ if [ -n "$RUN_LINES" ]; then
       emit ask "⚠️ Скрипт $f удаляет файлы, и его нет в основной ветке origin без правок. Посмотри, какие папки он трогает. Скрипт проекта, уже влитый в main и не правленый, проходит сам."
     fi
   done
+fi
+if printf '%s' "$SCAN" | grep -qE "$INTERP"; then
   if printf '%s' "$ORIGINAL_CMD" | grep -qE 'shutil\.rmtree|os\.(remove|unlink|rmdir|removedirs)\(|\.unlink\(|\.(rm|rmSync|unlinkSync|rmdirSync)\(|Remove-Item'; then
     emit ask "⚠️ Встроенный скрипт удаляет файлы. Посмотри, какие папки он трогает, прежде чем подтвердить."
   fi
@@ -430,7 +437,7 @@ merged_branches_only() {
   [ "$n" -gt 0 ] || { BRANCH_WHY="не нашёл команду удаления ветки"; return 1; }
   # С cd или pushd в команде (в любом месте: `{ cd x; …; }`, `if cd x`) папку считает шелл после перехода, а страж — от
   # папки сессии. Поэтому тогда у каждой git branch нужен -C с полным путём.
-  if printf '%s\n' "$SCAN_LINES" | grep -qE '(^|[^[:alnum:]_.-])(cd|pushd)([[:space:]]|$)' \
+  if printf '%s\n' "$DOCKER_SCAN" | grep -qE '(^|[^[:alnum:]_./-])(cd|pushd)([[:space:]]|$)' \
     && printf '%s\n' "$BRANCH_SEG" | grep -qvE '^ *git +-C +(/|~/|~ )'; then
     BRANCH_WHY="в команде есть cd, а у git branch нет -C <полный путь>"
     return 1

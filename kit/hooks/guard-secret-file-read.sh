@@ -103,8 +103,13 @@ while IFS= read -r seg; do
   printf '%s' "$seg_low" | grep -Eq "$SAFE" && continue
   # `openssl x509` печатает только сертификат: из файла с ключом он ключ не выводит (13.12.2026, проверка срока
   # сертификата). -text, -pubkey и -out тоже: всё это публичная часть.
-  # Подстановка в том же сегменте (`$(cat key.pem)`) — отдельное чтение, такой сегмент не пропускаем.
-  printf '%s' "$seg_low" | grep -Eq '(^| )openssl +x509( |$)' && ! printf '%s' "$seg" | grep -q '\$(\|`' && continue
+  # Чтение в подстановке того же сегмента (`$(cat key.pem)`) — отдельное чтение, такой сегмент не пропускаем;
+  # `$(find … -name server.pem)` только ищет путь.
+  if printf '%s' "$seg_low" | grep -Eq '(^| )openssl +x509( |$)'; then
+    sub_low=""
+    case "$seg_low" in *'$('* | *'`'*) sub_low=" ${seg_low#*[\$\`]}" ;; esac
+    printf '%s' "${sub_low:- }" | sed 's/openssl/ /g' | grep -Eq "$READ_VERB" || continue
+  fi
   seg_paths=" $(printf '%s' "$seg" | tr ' =' '\n\n' | tr -d "\"'()\`" \
                 | grep -E '/|^\.|\.[A-Za-z0-9]+$' | tr '\n' ' ' | tr 'A-Z' 'a-z') "
   # Публичные сертификаты по имени (13.12.2026): fullchain.pem, cert.pem, chain.pem, ca.pem, *-cert.pem. privkey.pem и

@@ -10,7 +10,8 @@ trap 'rm -rf "$tmp"' EXIT
 
 decision() {
   local out
-  out=$(jq -n --arg command "$1" '{tool_name:"Bash",tool_input:{command:$command}}' | bash "$GUARD")
+  out=$(jq -n --arg command "$1" --arg cwd "${CWD:-}" \
+    '{tool_name:"Bash",tool_input:{command:$command}} + (if $cwd == "" then {} else {cwd:$cwd} end)' | bash "$GUARD")
   if [ -z "$out" ]; then echo allow; else printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision'; fi
 }
 check() {
@@ -48,10 +49,20 @@ check ask "git -C $R branch -D \"\$(echo squashed)\"" 'substitution in branch na
 check ask "git -C $R branch -D squashed && git -C $R branch -D unmerged" 'chain with an unmerged branch'
 check allow "git -C $R branch -D squashed && git -C $R branch -D ancestor" 'chain of two merged branches'
 check allow "git -C $R worktree prune && git -C $R branch -D squashed" 'worktree cleanup and merged branch in one chain'
-check ask "cd $R && git branch -D squashed" 'cd in the chain, git branch without -C'
-check ask "cd $R && git -C . branch -D squashed" 'cd in the chain, relative -C'
-check ask "{ cd $R; git branch -D squashed; }" 'cd inside a brace group'
-check allow "cd /tmp && git -C $R branch -D squashed" 'cd in the chain, -C with a full path'
+# cd в команде: страж судит о ветке в папке сессии (R, там squashed влита), а шелл удалит её в R2, где она не влита.
+R2="$tmp/repo2"
+git init -q -b main "$R2"
+g2() { git -C "$R2" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
+g2 remote add origin "$tmp/origin.git"; g2 fetch origin; g2 switch -c squashed origin/main
+echo x >"$R2/x.txt"; g2 add -A; g2 commit -m unmerged
+g branch ci/cd main
+CWD=$R check allow "git branch -D squashed" 'session folder, merged branch'
+CWD=$R check ask "cd $R2 && git branch -D squashed" 'cd in the chain, git branch without -C'
+CWD=$R check ask "cd $R2 && git -C . branch -D squashed" 'cd in the chain, relative -C'
+CWD=$R check ask "{ cd $R2; git branch -D squashed; }" 'cd inside a brace group'
+CWD=$R check ask "\"cd\" $R2 && git branch -D squashed" 'quoted cd'
+CWD=$R check allow "cd /tmp && git -C $R branch -D squashed" 'cd in the chain, -C with a full path'
+CWD=$R check allow "git branch -D squashed ci/cd" 'cd at the end of a branch name is not a cd'
 check ask "git -C $tmp branch -D squashed" 'not a git repository'
 check ask "git -C $R branch -D -r origin/main" 'remote-tracking flag'
 check ask "bash -c 'git -C $R branch -D unmerged'" 'inside a quoted shell argument'

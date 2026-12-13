@@ -31,8 +31,20 @@ check ask "bash -c \"python3 $D\"" 'inside bash -c'
 check ask "$tmp/clean.sh" 'script as the first word'
 check ask "sudo -u nobody $tmp/clean.sh" 'sudo -u before the script'
 check ask "env DEBUG=1 $tmp/clean.sh" 'env with a variable before the script'
+mkdir -p "$tmp/scripts"; cp "$D" "$tmp/scripts/clean.sh"
+check ask "$tmp/venv/bin/python3 $D" 'interpreter by path'
+check ask "source $tmp/clean.sh" 'source'
+check ask ". $tmp/clean.sh" 'dot'
+check ask "scripts/clean.sh" 'relative path with a folder'
+check ask "($tmp/clean.sh)" 'subshell'
+check ask "if $tmp/clean.sh; then echo ok; fi" 'if condition'
+check ask "uv run $D" 'uv run'
 check allow "sed -n 1p $D" 'sed reads the file'
 check allow "git add $D" 'git add does not run it'
+check allow "git commit -m \"fix clean.py for bash users\"" 'commit message names the script and bash'
+check allow "python3 -m pytest $D" 'python -m: files are module arguments'
+check allow "python3 -m py_compile $D" 'syntax check through py_compile'
+check allow "bash -n $tmp/clean.sh" 'bash -n checks syntax only'
 
 # Скрипт из git: проходит, только если его последний коммит уже в main origin и правок нет.
 R="$tmp/repo"
