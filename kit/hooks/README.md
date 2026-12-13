@@ -7,7 +7,7 @@
 
 | Инструмент | Хук | Что делает |
 |---|---|---|
-| Bash | `bypass-ask-to-deny.sh 'safety-guard.sh'` | необратимое (`rm -rf` по корню и домашней папке, в том числе не первым аргументом, `drop database`, `terraform destroy`, `git reset --hard origin/…`, `npm publish`…) — отказ; рискованное (`git reset --hard`, `git push --force`, запуск скрипта, который удаляет файлы, `rm -f` по абсолютному пути) — вопрос; остальное — пропуск. `rm -f` явных файлов `*.bak`/`*.bak-<метка>` одной командой, в том числе через `ssh <хост>`, проходит без вопроса. `git branch -D <ветка>` одной простой командой проходит, если ветка уже в `origin/main`: предок, patch-эквивалент или squash, когда каждый файл ветки в main такой же; невлитая — вопрос. Тело heredoc у `cat > файл`, `tee`, `git commit -F -` и `gh pr|issue … --body-file -` — текст, а не команды: по нему страж не судит. Свой тестовый контейнер (метка `claude.agent.session=<id>`) агент убирает сам, чужой — нет |
+| Bash | `bypass-ask-to-deny.sh 'safety-guard.sh'` | необратимое (`rm -rf` по корню и домашней папке, в том числе не первым аргументом, `drop database`, `dropdb`, `terraform destroy`, `git reset --hard origin/…`, `npm publish`…) — отказ; рискованное (`git reset --hard`, `git push --force`, перезапуск базы, кластера, Docker, Vault, балансировщика, sshd, сети и VPN-туннеля, перезагрузка, запуск скрипта, который удаляет файлы, удаление не своего файла) — вопрос; остальное — пропуск. Без вопроса: своё удаление (`own-rm.py`: временный путь или файл и папка, созданные после начала сессии и названные её прежними командами, в том числе в цепочке, через `ssh`, `sudo`, `docker exec`), `rm -f` явных `*.bak`/`*.bak-<метка>`, перезапуск обычного сервиса (после него `service-postcheck.py` проверит, поднялся ли), скрипт проекта, чей последний коммит уже в main origin и без правок, `drop database` и `dropdb` тестовой базы на 127.0.0.1, `git branch -D` влитой ветки (предок, patch-эквивалент, squash или влитый PR на GitHub), в том числе в цепочке. Слова в тексте (`grep 'drop database'`, `last -x reboot`, сообщение коммита, тело heredoc в файл, Python-вставка, которая только правит текст) не считаются командой: разбор — `real-command.py`. Свой тестовый контейнер (метка `claude.agent.session=<id>`) агент убирает сам, чужой — нет |
 | Bash | `secret-guard-bash.py` | не запрещает, а подставляет безопасный вид команды: `cat .env` и `env` — только имена, одно значение — метка `‹secret ИМЯ sha256:… len:…›`, дампы процессов и конфигов — строгая маска. Отказ — где безопасного вида нет: приватный ключ, запись значения в документ или файл под git |
 | Write, Edit | `secret-guard-bash.py --write-tool` | настоящий ключ или PEM в документ, память, код — отказ (кроме `.env*`, `tests/`, `fixtures/`) |
 | Read | `bypass-ask-to-deny.sh 'guard-secret-read.sh'` | Read маскировать нельзя, поэтому `.env`, ключи, `credentials*` — отказ; точечно разрешить — `CLAUDE_SECRET_READ_ALLOW` |
@@ -17,6 +17,7 @@
 | ExitPlanMode | агент-проверяющий | до показа сверяет план с кодом; блокирует только дефект с конкретной причиной |
 | PermissionRequest | `plan-auto-allow.sh` | в режиме плана окно разрешения на чтение и поиск одобряется само |
 | UserPromptSubmit | `correction-nudge.py` | «опять», «я же просил», «запомни», «всегда делай…» — подсказка модели записать правило сразу (self-tune); молчит в `claude -p`, выключатель `CLAUDE_TUNING_NUDGE=0` |
+| вывод Bash | `service-postcheck.py` | после `systemctl restart`, `start` или `enable --now <юнит>`, в том числе через `ssh` и `sudo`, спрашивает `systemctl is-active` на том же хосте и пишет агенту, поднялся ли сервис; не поднялся — смотреть журнал и вернуть прежнее состояние. Только читает |
 | PostToolUse `*` | `loop-detector.sh` | пять одинаковых шагов подряд или круг из 2–4 шагов три раза — подсказка сменить подход |
 | SessionStart | `open-tasks.sh`, `compact-context.py`, `tuning-update-check.sh` | открытые чек-листы; после сжатия — задача этой сессии и правленые файлы; раз в сутки — нет ли новой версии набора |
 | SessionEnd, PreCompact | `session-autosave.sh` | машинная запись о сессии в `~/.claude/handoff.md` |
@@ -75,6 +76,7 @@ secret-value.py exec  <file> <key> [VAR] -- <команда…>   значени
 - `python3 tests/leak-replay.py --home <каталог установки>` — классы утечек на фейковых значениях
 - `python3 kit/hooks/secret-mask.py --selftest`
 - `bash tests/adapters.test.sh`, `bash tests/run-script-guard.sh`
+- `bash tests/branch-guard.test.sh`, `bash tests/own-rm.test.sh`, `python3 tests/own-rm-remote.test.py`, `bash tests/script-launch.test.sh`, `bash tests/secret-guards.test.sh`, `python3 tests/service-postcheck.test.py`
 - с направлениями: `python3 tests/guard-hard-rules.test.py`, `python3 tests/dippy-script.test.py`, `bash tests/autonomy.test.sh`
 
 Новый паттерн стража — сначала строка в таблице `tests/safety-guard.cases.tsv`, потом правка.

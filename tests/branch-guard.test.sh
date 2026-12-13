@@ -10,7 +10,8 @@ trap 'rm -rf "$tmp"' EXIT
 
 decision() {
   local out
-  out=$(jq -n --arg command "$1" '{tool_name:"Bash",tool_input:{command:$command}}' | bash "$GUARD")
+  out=$(jq -n --arg command "$1" --arg cwd "${CWD:-}" \
+    '{tool_name:"Bash",tool_input:{command:$command}} + (if $cwd == "" then {} else {cwd:$cwd} end)' | bash "$GUARD")
   if [ -z "$out" ]; then echo allow; else printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision'; fi
 }
 check() {
@@ -43,14 +44,42 @@ check ask "git -C $R branch -D changed" 'main changed the same file later'
 check ask "git -C $R branch -D squashed unmerged" 'merged and unmerged together'
 check ask "git -C $R branch -df unmerged" 'combined -df on unmerged'
 check ask "git -C $R branch -D missing" 'no such local branch'
-check ask "git -C $R branch -D 'squashed'" 'quoted name'
-check ask "git -C $R branch -D squashed && git -C $R branch -D unmerged" 'chain of commands'
+check allow "git -C $R branch -D 'squashed'" 'quoted name of a merged branch: the same branch for the shell'
+check ask "git -C $R branch -D \"\$(echo squashed)\"" 'substitution in branch name'
+check ask "git -C $R branch -D squashed && git -C $R branch -D unmerged" 'chain with an unmerged branch'
+check allow "git -C $R branch -D squashed && git -C $R branch -D ancestor" 'chain of two merged branches'
+check allow "git -C $R worktree prune && git -C $R branch -D squashed" 'worktree cleanup and merged branch in one chain'
+# cd в команде: страж судит о ветке в папке сессии (R, там squashed влита), а шелл удалит её в R2, где она не влита.
+R2="$tmp/repo2"
+git init -q -b main "$R2"
+g2() { git -C "$R2" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
+g2 remote add origin "$tmp/origin.git"; g2 fetch origin; g2 switch -c squashed origin/main
+echo x >"$R2/x.txt"; g2 add -A; g2 commit -m unmerged
+g branch ci/cd main
+CWD=$R check allow "git branch -D squashed" 'session folder, merged branch'
+CWD=$R check ask "cd $R2 && git branch -D squashed" 'cd in the chain, git branch without -C'
+CWD=$R check ask "cd $R2 && git -C . branch -D squashed" 'cd in the chain, relative -C'
+CWD=$R check ask "{ cd $R2; git branch -D squashed; }" 'cd inside a brace group'
+CWD=$R check ask "\"cd\" $R2 && git branch -D squashed" 'quoted cd'
+CWD=$R check allow "cd /tmp && git -C $R branch -D squashed" 'cd in the chain, -C with a full path'
+CWD=$R check allow "git branch -D squashed ci/cd" 'cd at the end of a branch name is not a cd'
 check ask "git -C $tmp branch -D squashed" 'not a git repository'
 check ask "git -C $R branch -D -r origin/main" 'remote-tracking flag'
 check ask "bash -c 'git -C $R branch -D unmerged'" 'inside a quoted shell argument'
 check ask "(git -C $R branch -D unmerged)" 'subshell'
 check ask "git -c a=b -C $R branch -D squashed" 'git option before branch'
 check ask "git -C $R branch \"-D\" unmerged" 'quoted flag'
+
+# Влитый PR на GitHub: squash, после которого main правил те же файлы. gh подменён: печатает голову влитого PR.
+mkdir -p "$tmp/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$FAKE_PR_OID"\n' >"$tmp/bin/gh"
+chmod +x "$tmp/bin/gh"
+g remote set-url origin https://github.com/example/repo.git
+oid=$(git -C "$R" rev-parse changed)
+pr() { PATH="$tmp/bin:$PATH" FAKE_PR_OID="$1" check "$2" "git -C $R branch -D changed" "$3"; }
+pr "$oid" allow 'merged PR on GitHub with the same head'
+pr 0000000000000000000000000000000000000000 ask 'merged PR, but the branch moved on'
+pr "" ask 'no merged PR'
 
 if [ "$fail" -ne 0 ]; then
   printf '%d branch-guard test(s) failed\n' "$fail"

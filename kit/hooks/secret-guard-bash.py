@@ -20,8 +20,7 @@
     secret-guard-bash.py --write-tool    PreToolUse(Write|Edit|MultiEdit|NotebookEdit): ключ в текст файла
     secret-guard-bash.py --plan          отладка: план для команды из JSON на stdin
 
-В режимах bypassPermissions и plan вопрос стража не задаётся (в плане окно одобряет plan-auto-allow.sh):
-команда сразу идёт в безопасном виде.
+Где безопасный вид есть, вопроса нет ни в каком режиме: команда сразу идёт в безопасном виде.
 """
 import json
 import os
@@ -314,8 +313,6 @@ def route(data, guards=None):
     """→ dict(decision=None|'deny'|'ask', command=<новая|None>, reason, context)."""
     ti = data.get("tool_input") or {}
     cmd = ti.get("command") or ""
-    # план — как bypass: окно в плане одобряет plan-auto-allow.sh, поэтому вопрос стража здесь не задать
-    bypass = data.get("permission_mode") in ("bypassPermissions", "plan")
     if not cmd.strip():
         return {}
     if guards is None:
@@ -355,15 +352,15 @@ def route(data, guards=None):
         how = None
     if new == cmd:
         return {}
-    notes.append(how) if how else None
-    ctx = "🔐 " + "; ".join(n for n in notes if n).capitalize() + "."
-    res = {"command": new, "context": ctx}
-    if fired and not bypass:
-        # вне bypass вопрос стража остаётся вопросом, но человек видит уже безопасную команду
-        asks = [dec[n][1] for n in fired if dec[n][0] == "ask"]
-        if asks:
-            res.update(decision="ask", reason=asks[0])
-    return res
+    # «Секреты в выводе скрыты» при обычной маске не пишем (13.12.2026): строка шла в контекст на каждую команду
+    # с ssh, логами и чтением файлов и ничего не сообщала, метка ‹secret …› в выводе сама говорит, что значение скрыто.
+    if how and not (mode == "normal" and how == "секреты в выводе скрыты"):
+        notes.append(how)
+    ctx = ("🔐 " + "; ".join(n for n in notes if n).capitalize() + ".") if any(notes) else ""
+    # Безопасный вид есть — вопроса нет ни в каком режиме (13.12.2026). Раньше вне bypass вопрос стража оставался
+    # вопросом, хотя вывод уже шёл через маску: агент ждал «да» на команду, которая ничего не раскрывает.
+    # Отказы без безопасного вида — выше, в п. 1.
+    return {"command": new, "context": ctx}
 
 
 def emit(data, res):
