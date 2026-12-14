@@ -77,8 +77,15 @@ KV_RE='(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?
 # в markdown (ИМЯ переменной, а не значение), `apiKey: apiKey.key` (camelCase с атрибутом).
 # Аннотации типов Python (ложняки 2026-09-25 на исходниках Python-проекта): `access_token: Optional[str]`,
 # `api_key: Optional[str] = None` — совпадение обрывается на `[`, остаётся имя типа.
-CODE_VALUE='[:=][[:space:]]*["'"'"'`]?(_[a-z]+(_[a-z]+)*|[A-Z][A-Z0-9]*(_[A-Z0-9]+)+|[a-z]+([A-Z][a-z]+)+(\.[A-Za-z_][A-Za-z0-9_]*)+|[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)+|[a-z]+(_[a-z]+)+|[a-z]+([A-Z][a-z]+)+|[a-z]+-|Secret(Str|Bytes)|(Optional|Union|Dict|List|Tuple|Callable|Mapping|Sequence)|/[a-z][a-z0-9_-]*(/[a-z0-9_-]+)+)$'
-kv=$(printf '%s' "$out" | grep -Eio "$KV_RE" | grep -Eiv "$PLACEHOLDER" | grep -Ev "$CODE_VALUE" | head -1)
+CODE_VALUE='[:=][[:space:]]*["'"'"'`]?(_[a-z]+(_[a-z]+)*|[A-Z][A-Z0-9]*(_[A-Z0-9]+)+|[a-z]+([A-Z][a-z]+)+(\.[A-Za-z_][A-Za-z0-9_]*)+|[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)+|[a-z]+(_[a-z]+)+|[a-z]+([A-Z][a-z]+)+|[a-z]+-|Secret(Str|Bytes)|(Optional|Union|Dict|List|Tuple|Callable|Mapping|Sequence)|/[a-z][a-z0-9_-]*(/[a-z0-9_-]+)+|(required|optional|string|number|boolean|bigint|undefined|unknown|Buffer|Uint8Array))$'
+# Справа идентификатор, за которым вызов, обращение к полю или дженерик — это код:
+# `password: required(prefix + 'PASSWORD')`, `token = authorization?.match(…)`,
+# `apiKey: config[name]`, `secret: Record<…>` (три ложняка за одно ревью).
+# Значение заменяем меткой только для правила 3: идентификатор без цифр (у ключей цифры почти всегда есть),
+# а `<` не закрывающий тег — `password=…</td>` в разметке по-прежнему тревога.
+kvsrc=$(printf '%s' "$out" | perl -pe 's{((?i:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["\x27`]?\s*[:=]\s*["\x27`]?)[A-Za-z_\$][A-Za-z_\$]*(?=\(|\?\.|!\.|\[|<(?![/!]|base64-blob>))}{$1<code>}g')
+kv=$(printf '%s' "$kvsrc" | grep -Eio "$KV_RE" | grep -Eiv "$PLACEHOLDER" | grep -Ev "$CODE_VALUE" \
+  | perl -ne 'print unless /^([A-Za-z_-]+)["'"'"'`]?\s*[:=]\s*["'"'"'`]?(\S+)$/ && lc($2) eq lc($1)' | head -1)
 if [ -n "$kv" ]; then
   # Улика в отчёт, но без значения: буквы → a, цифры → 9, пунктуация как есть.
   # Форма мгновенно отличает секрет (`aaa999aa-aa99`) от кода (`)([\aa.\-]+)`) —
