@@ -5,7 +5,9 @@
 
 Показывает сделанное, а не сигналы: раздел «Чему научился» утренней сводки (daily_digest.py), строка при старте
 сессии и недельная строка отчёта. Проверки — из журнала done-gate этой машины и копий других машин
-(~/.claude/done-gate/log-<машина>.jsonl, если ~/.claude синкается).
+(~/.claude/done-gate/log-<машина>.jsonl, если ~/.claude синкается). Формат журнала — строка JSON на ход:
+{"ts": "2026-01-31T10:00:00", "blocked": ["<вид>:<что>:…"]}; вид — wait, failed, review, push, claim или свой.
+Нет Stop-проверок с журналом — в отчёте только правила.
 """
 import argparse, json, re, sys, time
 from datetime import datetime, timedelta
