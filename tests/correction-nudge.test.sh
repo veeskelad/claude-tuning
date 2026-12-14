@@ -14,6 +14,9 @@ yes "в следующий раз сначала тесты"
 yes "всегда проверяй CI перед мержем"
 yes "никогда не пушь в main"
 yes "I told you to use pnpm"
+yes "почему я постоянно говорю одно и то же"
+yes "почему не проверяешь после полного ревью"
+yes "я ж сказал проверь каждый мр"
 no  "сделай экспорт отчёта"
 no  "запусти тесты снова"
 no  "почему всегда так медленно грузится страница"
@@ -23,5 +26,11 @@ no  "ты опять поставил тире" "CLAUDE_CODE_ENTRYPOINT=sdk-cli"
 no  "ты опять поставил тире" "CLAUDE_TUNING_NUDGE=0"
 out=$(printf 'не json' | python3 "$H"; echo "rc=$?")
 if [ "$out" = "rc=0" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОМАХ мусор на входе: $out"; fi
+# правило уже есть в памяти проекта → подсказка про проверку
+T=$(mktemp -d); mkdir -p "$T/.claude/projects/-w-proj/memory"
+printf -- '---\nname: ci-check\ndescription: после push дождаться пайплайна и ревью до отчёта\nmetadata:\n  type: feedback\n---\nтекст\n' > "$T/.claude/projects/-w-proj/memory/ci-check.md"
+r=$(jq -cn '{prompt:"опять отчёт до ревью, дождись пайплайна после push", cwd:"/w/proj"}' | env -u CLAUDE_CODE_ENTRYPOINT HOME="$T" python3 "$H")
+if echo "$r" | grep -q 'Похожее правило уже записано'; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОМАХ ждали «правило уже записано»: $r"; fi
+rm -r "$T"
 echo "correction-nudge: ok=$ok bad=$bad"
 [ "$bad" = 0 ]
