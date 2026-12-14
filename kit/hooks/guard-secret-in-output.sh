@@ -81,8 +81,9 @@ CODE_VALUE='[:=][[:space:]]*["'"'"'`]?(_[a-z]+(_[a-z]+)*|[A-Z][A-Z0-9]*(_[A-Z0-9
 # Справа идентификатор, за которым вызов, обращение к полю или дженерик — это код:
 # `password: required(prefix + 'PASSWORD')`, `token = authorization?.match(…)`,
 # `apiKey: config[name]`, `secret: Record<…>` (три ложняка за одно ревью).
-# Значение заменяем меткой только для правила 3; у настоящего секрета после значения скобки не бывает.
-kvsrc=$(printf '%s' "$out" | perl -pe 's{((?i:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["\x27`]?\s*[:=]\s*["\x27`]?)[A-Za-z_\$][\w\$]*(?=\(|\?\.|!\.|\[|<(?!base64-blob>))}{$1<code>}g')
+# Значение заменяем меткой только для правила 3: идентификатор без цифр (у ключей цифры почти всегда есть),
+# а `<` не закрывающий тег — `password=…</td>` в разметке по-прежнему тревога.
+kvsrc=$(printf '%s' "$out" | perl -pe 's{((?i:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["\x27`]?\s*[:=]\s*["\x27`]?)[A-Za-z_\$][A-Za-z_\$]*(?=\(|\?\.|!\.|\[|<(?![/!]|base64-blob>))}{$1<code>}g')
 kv=$(printf '%s' "$kvsrc" | grep -Eio "$KV_RE" | grep -Eiv "$PLACEHOLDER" | grep -Ev "$CODE_VALUE" \
   | perl -ne 'print unless /^([A-Za-z_-]+)["'"'"'`]?\s*[:=]\s*["'"'"'`]?(\S+)$/ && lc($2) eq lc($1)' | head -1)
 if [ -n "$kv" ]; then

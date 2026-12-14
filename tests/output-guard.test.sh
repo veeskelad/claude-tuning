@@ -16,5 +16,8 @@ quiet "access_token: Optional[str]"
 alarm "password: Xk9mQ2vLp8RtZw4N"
 alarm "api_key=sk7Hq2Lm9Vx4Rt8Zp3Wn"
 alarm "token: 'aB3dE5fG7hJ9kL1mN'"
+alarm "password=Zq8Lm3Vx7Rt2Wn5K</td>"
+alarm "DB_PASSWORD=Zq8Lm3Vx7Rt2Wn5K<br>"
+alarm "token=Zq8Lm3Vx7Rt2Wn5K[0]"
 echo "output-guard: ok $ok, промахов $bad"
 [ "$bad" = 0 ]

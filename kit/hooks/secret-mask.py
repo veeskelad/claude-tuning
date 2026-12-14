@@ -124,7 +124,7 @@ NOT_A_VALUE = re.compile(
     r'(?:string|number|boolean|bigint|unknown|undefined|never|void|required|optional|null|true|false)[)\];,|&>?:={]+|'
     r'(?:Buffer|Uint8Array|ArrayBuffer|Promise|Record|Partial|Readonly|ReadonlyArray|Array|Map|Set|Date|URL|'
     r'Error|Response|Request|Headers|AbortSignal|ReadableStream|ReturnType|Awaited|Parameters)(?:<.*|[)\];,|&>?:={]*)|'
-    r'[A-Z][A-Za-z0-9]*<.*|'
+    r'(?-i:[A-Z][A-Za-z]*)<(?!/).*|'                  # дженерик: имя типа с заглавной, без цифр; `</td>` — разметка
     r'\?[A-Za-z_]\w*|__(?:Host|Secure)-[\w\-]+)$', re.I)
 # Регистрозависимые части NOT_A_VALUE (при re.I «ИМЯ_ПЕРЕМЕННОЙ» съел бы и hex-секрет).
 _CASE_ONLY = re.compile(r'^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z]+(?:[A-Z][a-z]+)+(?:\.[A-Za-z_]\w*)*)$')
@@ -396,6 +396,8 @@ def selftest():
         # а это по-прежнему секреты
         ("OAUTH_CLIENT_SECRET=" + r(32), "", False),
         ("oauth_token: " + r(30), "", False),
+        ("DB_PASSWORD=" + r(16) + "</td>", "", False),  # значение перед разметкой
+        ("password=" + r(16) + "<br>", "", False),
         ("model: gpt-6-luna", "", True),
         ("db_password_file = ~/.db_pass", "", True),
         ('apiKey: apiKey.key', "", True),
