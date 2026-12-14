@@ -194,6 +194,26 @@ mv "$HOME/.claude/bin/repeat-scan.py" "$T/repeat-scan.stub"
 mv "$HOME/.claude/tuning-log.md" "$T/tuning-log.stub"
 python3 "$B/daily_digest.py" morning >/dev/null
 
+# --- 6в. утро: раздел «Чему научился» (learned.py) -----------------------------------------
+cp "$R/bin/learned.py" "$HOME/.claude/bin/learned.py"
+printf -- '- **%s №1** CLAUDE.md: отчёт по задаче — с путём к файлу\n  - Почему: «я же просил путь» ×3\n  - Проверка: hooks/report-path.py, tests/report-path.test.sh\n' "$(date +%F)" > "$HOME/.claude/tuning-log.md"
+mkdir -p "$HOME/.local/state/done-gate" "$HOME/.claude/done-gate" "$T/learned-off"
+printf '{"ts":"%s","blocked":["push:/r:fix/a:abc"]}\n' "$(date +%Y-%m-%dT%H:%M:%S)" > "$HOME/.local/state/done-gate/log.jsonl"
+printf '{"ts":"%s","blocked":["failed:grp/app!7:1"]}\n' "$(date +%Y-%m-%dT%H:%M:%S)" > "$HOME/.claude/done-gate/log-other-host.jsonl"
+python3 "$B/daily_digest.py" morning >/dev/null
+check "morning: раздел «Чему научился»" да "$(has "$D" '## 🧠 Чему научился')"
+check "learned: новое правило с проверкой — рефлекс" да "$(has "$D" 'рефлекс: CLAUDE.md: отчёт по задаче')"
+check "learned: проверка этой машины" да "$(has "$D" 'push не дошёл: fix/a')"
+check "learned: проверка другой машины из ~/.claude/done-gate" да "$(has "$D" 'красный CI: grp/app!7')"
+mv "$HOME/.local/state/claude-tuning/digest-shown" "$T/learned-off/shown" 2>/dev/null
+ob=$(python3 "$B/daily_digest.py" show --brief)
+check "show --brief: строка «научился»" да "$(printf '%s' "$ob" | grep -q 'научился: .*рефлексов 1, проверки останавливали ход 2×' && echo да || echo нет)"
+mv "$HOME/.local/state/claude-tuning/digest-shown" "$T/learned-off/shown2"
+mv "$HOME/.claude/bin/learned.py" "$HOME/.claude/tuning-log.md" "$HOME/.local/state/done-gate/log.jsonl" \
+  "$HOME/.claude/done-gate/log-other-host.jsonl" "$T/learned-off/"
+python3 "$B/daily_digest.py" morning >/dev/null
+check "без learned.py раздела нет" нет "$(has "$D" 'Чему научился')"
+
 # --- 7. show: раз в день, молчит в claude -p ------------------------------------------------
 SHOWN="$HOME/.local/state/claude-tuning/digest-shown"
 o1=$(CLAUDE_CODE_ENTRYPOINT=sdk-cli python3 "$B/daily_digest.py" show; echo "rc=$?")

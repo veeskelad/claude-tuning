@@ -35,6 +35,7 @@ DIGEST = HOME / '.claude/morning-digest.md'
 TIER = HOME / '.claude/bin/handoff-tier.py'
 OPEN_TASKS = HOME / '.claude/hooks/open-tasks.sh'
 REPEAT_SCAN = HOME / '.claude/bin/repeat-scan.py'
+LEARNED = HOME / '.claude/bin/learned.py'
 TUNING_LOG = HOME / '.claude/tuning-log.md'
 REVIEW_EVERY_DAYS = 7
 SHOWN = HOME / '.local/state/claude-tuning/digest-shown'
@@ -170,6 +171,7 @@ def morning(quiet=False, tasks_timeout=60):
             c = r['content']
             tail = f" → {one(c['next_steps'][0], 140)}" if c['status'] != 'complete' and c['next_steps'] else ''
             out.append(f"- {STATUS.get(c['status'], '')} {one(c['title'], 110)} ({r['source_agent']}){tail}")
+    out += learned()
     out += tuning_nudge()
     if OPEN_TASKS.is_file():
         try:
@@ -183,6 +185,21 @@ def morning(quiet=False, tasks_timeout=60):
     write_atomic(DIGEST, '\n'.join(out) + '\n')
     if not quiet:
         print(f'morning-digest: {len(recs)} задач, {len(blocked)} блокеров → {DIGEST}')
+
+
+def learned(brief=False):
+    """Раздел «Чему научился»: новые правила и рефлексы, сработавшие проверки за сутки (в понедельник — за 3 дня).
+
+    Показывает сделанное, а не сигналы: раздел «Подстройка» выходит, только когда ревизии давно не было."""
+    if not LEARNED.is_file():
+        return []
+    days = '3' if datetime.now().weekday() == 0 else '1'
+    try:
+        txt = subprocess.run([sys.executable, str(LEARNED), '--days', days] + (['--brief'] if brief else []),
+                             capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return ([txt] if brief else ['', *txt.split('\n')]) if txt else []
 
 
 def tuning_nudge(timeout=90):
@@ -216,12 +233,13 @@ def show(brief=False):
     text = DIGEST.read_text()
     SHOWN.parent.mkdir(parents=True, exist_ok=True)
     SHOWN.write_text(today)
-    if EMPTY.search(text) and '## Чек-листы' not in text and '## Подстройка' not in text:
+    if EMPTY.search(text) and not any(h in text for h in ('## Чек-листы', '## Подстройка', '## 🧠 Чему научился')):
         return  # пустая сводка — не шуметь
     lines = text.rstrip('\n').split('\n')
     if brief:  # агенту сводка не нужна, человеку — строка-ссылка; полностью — /morning
         head = next((l.lstrip('# ').strip() for l in lines if l.startswith('## ')), DIGEST.name)
-        print(f'🌅 Утренняя сводка готова ({head}): {DIGEST} — показать: /morning')
+        extra = ''.join(f'; {x}' for x in learned(brief=True))
+        print(f'🌅 Утренняя сводка готова ({head}){extra}: {DIGEST} — показать: /morning')
         return
     tail = f'\n… ещё {len(lines) - SHOW_LINES} строк: {DIGEST}' if len(lines) > SHOW_LINES else ''
     print('\n'.join(lines[:SHOW_LINES]) + tail)
