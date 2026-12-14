@@ -64,6 +64,37 @@ def checklist(path):
     return "\n".join(l for l in out if l)
 
 
+# Номера задач (ABC-123), MR и PR (group/repo!12, owner/repo#34) и ссылки на них: после сжатия
+# контекста агент теряет их первыми, а продолжать работу без них нельзя.
+REF_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d{2,6}\b|\b[\w.-]+/[\w.-]+[!#]\d{1,6}\b"
+                    r"|https://[\w.-]+/[\w./-]+/-/merge_requests/\d+|https://github\.com/[\w.-]+/[\w.-]+/(?:pull|issues)/\d+")
+
+
+def references(transcript, limit=15):
+    """Номера задач, MR/PR и ссылки на них из сообщений человека и ответов агента, свежие первыми."""
+    seen = []
+    try:
+        with open(transcript, encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if '"type":"user"' not in line and '"type":"assistant"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                c = (d.get("message") or {}).get("content")
+                # только слова человека и текст агента: выводы инструментов дают чужие номера
+                texts = [c] if isinstance(c, str) else [x.get("text", "") for x in c or []
+                                                          if isinstance(x, dict) and x.get("type") == "text"]
+                for m in REF_RE.findall("\n".join(texts)):
+                    if m in seen:
+                        seen.remove(m)
+                    seen.append(m)
+    except OSError:
+        return []
+    return list(reversed(seen))[:limit]
+
+
 def build(transcript):
     files = edited_files(transcript)
     if not files:
@@ -79,6 +110,9 @@ def build(transcript):
     recent = [p for p in reversed(files) if p not in tasks][:MAX_FILES]
     if recent:
         parts.append("Последние правленые файлы (свежие сверху):\n" + "\n".join(f"- {p}" for p in recent))
+    refs = references(transcript)
+    if refs:
+        parts.append("Ссылки этой сессии (задачи, MR, URL): " + ", ".join(refs))
     parts.append("Продолжай с первого открытого пункта своего чек-листа; перед правкой файл перечитай.")
     return "\n\n".join(parts)
 

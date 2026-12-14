@@ -115,7 +115,17 @@ NOT_A_VALUE = re.compile(
     r'(?:Optional|Union|Dict|List|Tuple|Callable|Mapping|Sequence)(?:\[.*)?|'
     r'(?:os\.environ|process\.env|getenv).*|from_env|env:.*|'
     r'(?:~|\.{1,2})?/[^\s]*|'                        # путь к файлу, а не значение
-    r'sha256:.*|[A-Za-z0-9_\-]+(?:\.[A-Za-z_]\w*)*\(.*)$', re.I)
+    r'sha256:.*|[A-Za-z0-9_\-]+(?:\.[A-Za-z_]\w*)*\(.*|'
+    # Код JS/TS (ложняки на ревью): вызов через ?. и !.
+    # (`token = authorization?.match(...)`), тип с хвостом пунктуации (`token: string)`,
+    # `cursorKey: Uint8Array;`), дженерик (`OAuth = ReturnType<typeof …>`), shell `${PASSWORD:?msg}`,
+    # имя cookie с префиксом `__Host-` / `__Secure-` (значение cookie такого префикса не имеет).
+    r'[A-Za-z_$][\w$]*(?:[?!]?\.[A-Za-z_$][\w$]*)*[?!]?\.?\(.*|'
+    r'(?:string|number|boolean|bigint|unknown|undefined|never|void|required|optional|null|true|false)[)\];,|&>?:={]+|'
+    r'(?:Buffer|Uint8Array|ArrayBuffer|Promise|Record|Partial|Readonly|ReadonlyArray|Array|Map|Set|Date|URL|'
+    r'Error|Response|Request|Headers|AbortSignal|ReadableStream|ReturnType|Awaited|Parameters)(?:<.*|[)\];,|&>?:={]*)|'
+    r'[A-Z][A-Za-z0-9]*<.*|'
+    r'\?[A-Za-z_]\w*|__(?:Host|Secure)-[\w\-]+)$', re.I)
 # Регистрозависимые части NOT_A_VALUE (при re.I «ИМЯ_ПЕРЕМЕННОЙ» съел бы и hex-секрет).
 _CASE_ONLY = re.compile(r'^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z]+(?:[A-Z][a-z]+)+(?:\.[A-Za-z_]\w*)*)$')
 _NOT_CI = re.compile(NOT_A_VALUE.pattern.replace(
@@ -203,6 +213,10 @@ def _kv_sub(rx, text, check):
             q = m.group("q") or ""
             return m.group("pre") + q + rx.sub(kv, val) + q
         if not check(val) or NOT_SECRET_KEY.match(key) or DATE.match(val):
+            return m.group(0)
+        if rx is KV and not re.search(NAME, re.sub(r'oauth2?', '', key, flags=re.I), re.I):
+            # «auth» только внутри OAuth: OAUTH_SCOPE, тег образа oauth2-proxy, тип OAuth.
+            # OAUTH_CLIENT_SECRET, OAUTH_TOKEN по-прежнему секрет: в них есть другое слово.
             return m.group(0)
         if re.match(r'^[=<>~!]=?\s*v?\d', val):
             return m.group(0)  # pyjwt==2.8.0 — версия пакета
@@ -370,6 +384,18 @@ def selftest():
         ("def f(access_token: Optional[str]) -> None:", "", True),
         ("token = settings.bot.admin_token", "", True),
         ("password: required", "", True),
+        # ложняки на ревью: код JS/TS и shell, а не значения
+        ("    const token = authorization?.match(/^Bearer ([a-z0-9_-]{43})$/i)?.[1];", "", True),
+        ("    async verify(token: string): Promise<McpOAuthIdentity> {", "", True),
+        ("  cursorKey: Uint8Array;", "", True),
+        ("type OAuth = ReturnType<typeof createMcpOAuth>;", "", True),
+        ("export const OAUTH_SCOPE = 'analytics:read';", "", True),
+        ("          image: registry.example.com/oauth2-proxy/oauth2-proxy:v7.12.0", "", True),
+        ("export const CONSENT_COOKIE = '__Host-app_mcp_consent';", "", True),
+        ('    - printf "%s" "${REGISTRY_PASSWORD:?REGISTRY_PASSWORD is not set}" | docker login', "", True),
+        # а это по-прежнему секреты
+        ("OAUTH_CLIENT_SECRET=" + r(32), "", False),
+        ("oauth_token: " + r(30), "", False),
         ("model: gpt-6-luna", "", True),
         ("db_password_file = ~/.db_pass", "", True),
         ('apiKey: apiKey.key', "", True),

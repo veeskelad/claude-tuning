@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# guard-secret-in-output.sh: тревога на значение ключа в выводе, тишина на код, где справа от ключа вызов, поле или тип.
+# Запуск: bash tests/output-guard.test.sh
+set -u
+G="$(cd "$(dirname "$0")/.." && pwd)/kit/hooks/guard-secret-in-output.sh"
+ok=0; bad=0
+run() { jq -cn --arg o "$1" '{hook_event_name:"PostToolUse",tool_name:"Bash",tool_input:{command:"cat x"},tool_response:{stdout:$o}}' | bash "$G"; }
+alarm() { if run "$1" | grep -q '"decision"'; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОМАХ ждали тревогу: $1"; fi; }
+quiet() { if [ -z "$(run "$1")" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОМАХ ждали тишину: $1"; fi; }
+quiet "password: required(prefix + 'PASSWORD')"
+quiet "const token = authorization?.match(re)"
+quiet "secret: Record<string, string>"
+quiet "apiKey: config[name]"
+quiet "token: token"
+quiet "access_token: Optional[str]"
+alarm "password: Xk9mQ2vLp8RtZw4N"
+alarm "api_key=sk7Hq2Lm9Vx4Rt8Zp3Wn"
+alarm "token: 'aB3dE5fG7hJ9kL1mN'"
+echo "output-guard: ok $ok, промахов $bad"
+[ "$bad" = 0 ]
