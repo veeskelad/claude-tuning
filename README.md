@@ -80,7 +80,7 @@ python3 ~/.claude/skills/claude-tuning/scripts/install-kit.py --with <те же 
 
 ```text
 my-claude/
-  skills/<имя>/SKILL.md
+  skills/<имя>/SKILL.md     # или SKILL.md.tmpl, как в kit/: установщик назовёт его SKILL.md
   hooks/<скрипт>
   bin/<скрипт>
   rules/<правило>.md

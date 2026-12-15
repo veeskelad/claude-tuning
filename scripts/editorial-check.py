@@ -119,7 +119,7 @@ def hook_handlers():
 
 def kit_skills():
     d = os.path.join(ROOT, "kit/skills")
-    return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, "SKILL.md"))) if os.path.isdir(d) else []
+    return sorted(n for n in os.listdir(d) if any(os.path.isfile(os.path.join(d, n, f)) for f in ("SKILL.md", "SKILL.md.tmpl"))) if os.path.isdir(d) else []
 
 
 def git(*args):
@@ -265,7 +265,7 @@ def check_skills_listed():
     skill = rd("SKILL.md")
     for s in kit_skills():
         if s not in skill:
-            add("drift", "SKILL.md", 1, f"скилл {s} не упомянут", f"kit/skills/{s}/SKILL.md", "kit/skills/")
+            add("drift", "SKILL.md", 1, f"скилл {s} не упомянут", f"kit/skills/{s}/SKILL.md.tmpl", "kit/skills/")
 
 
 def check_changelog():

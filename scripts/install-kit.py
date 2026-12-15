@@ -63,24 +63,44 @@ def say(kind, text):
     print(f"{kind:12} {text}")
 
 
+# Скилл в kit лежит как SKILL.md.tmpl: иначе Claude, Codex и Orca, обходя ~/.agents/skills вглубь,
+# видят копии kit рядом с установленными. При установке файл получает имя SKILL.md.
+TMPL = "SKILL.md.tmpl"
+
+
+def as_installed(rel):
+    return "SKILL.md" if rel == TMPL else rel
+
+
+def tree_files(d):
+    """Файлы папки под установленными именами: {относительный путь: полный путь}."""
+    out = {}
+    for root, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if x != "__pycache__"]
+        for f in files:
+            if f == ".DS_Store" or f.endswith(".pyc"):
+                continue
+            fp = os.path.join(root, f)
+            out[as_installed(os.path.relpath(fp, d))] = fp
+    return out
+
+
 def same_tree(x, y):
-    c = filecmp.dircmp(x, y, ignore=[".DS_Store", "__pycache__"])
-    if c.left_only or c.right_only or c.diff_files or c.funny_files:
-        return False
-    return all(same_tree(os.path.join(x, d), os.path.join(y, d)) for d in c.common_dirs)
+    a, b = tree_files(x), tree_files(y)
+    return a.keys() == b.keys() and all(filecmp.cmp(a[k], b[k], shallow=False) for k in a)
 
 
 def digest(path):
     """Сумма файла или папки: по ней сравнивают «что стоит» с «что ставил набор»."""
     h = hashlib.sha256()
     if os.path.isdir(path):
+        # порядок обхода прежний: суммы, записанные старым набором, должны совпасть
         for root, dirs, files in os.walk(path):
             dirs[:] = sorted(d for d in dirs if d != "__pycache__")
-            for f in sorted(files):
-                if f in (".DS_Store",) or f.endswith(".pyc"):
-                    continue
-                fp = os.path.join(root, f)
-                h.update(os.path.relpath(fp, path).encode() + b"\0" + open(fp, "rb").read() + b"\0")
+            names = {as_installed(os.path.relpath(os.path.join(root, f), path)): os.path.join(root, f)
+                     for f in files if f != ".DS_Store" and not f.endswith(".pyc")}
+            for rel in sorted(names, key=os.path.basename):
+                h.update(rel.encode() + b"\0" + open(names[rel], "rb").read() + b"\0")
     else:
         h.update(open(path, "rb").read())
     return h.hexdigest()
@@ -101,21 +121,23 @@ def was_kit_version(src, real):
         # git отдаёт путь без симлинков (на macOS /var → /private/var, ~/.claude/skills → ~/.agents/skills):
         # без realpath путь выходит за репозиторий, история пустая, и устаревший файл считается правкой человека
         rel = os.path.relpath(os.path.realpath(f), os.path.realpath(repo))
-        revs = subprocess.run(["git", "-C", repo, "log", "--format=%H", "--", rel], capture_output=True, text=True).stdout.split()
+        # до переименования шаблон лежал как SKILL.md — его прошлые версии тоже набора
+        paths = [rel, rel[: -len(".tmpl")]] if rel.endswith("/" + TMPL) else [rel]
         out = set()
-        for rev in revs:
-            b = subprocess.run(["git", "-C", repo, "show", f"{rev}:{rel}"], capture_output=True).stdout
-            out.add(hashlib.sha256(b).hexdigest())
+        for p in paths:
+            revs = subprocess.run(["git", "-C", repo, "log", "--format=%H", "--", p], capture_output=True, text=True).stdout.split()
+            for rev in revs:
+                r = subprocess.run(["git", "-C", repo, "show", f"{rev}:{p}"], capture_output=True)
+                if r.returncode == 0:
+                    out.add(hashlib.sha256(r.stdout).hexdigest())
         return out
     def one(f_src, f_real):
         return hashlib.sha256(open(f_real, "rb").read()).hexdigest() in old_blobs(f_src)
     if not os.path.isdir(src):
         return os.path.isfile(real) and one(src, real)
-    def rels(d):
-        return {os.path.relpath(os.path.join(r, f), d) for r, _, fs in os.walk(d) for f in fs if f != ".DS_Store" and not f.endswith(".pyc") and "__pycache__" not in r}
-    ra, rb = rels(src), rels(real)
+    ra, rb = tree_files(src), tree_files(real)
     # у старой версии файлов могло быть меньше (новые добавлены позже), лишних своих быть не должно
-    return rb <= ra and all(one(os.path.join(src, f), os.path.join(real, f)) for f in rb)
+    return rb.keys() <= ra.keys() and all(one(ra[f], rb[f]) for f in rb)
 
 
 def put(src, dst, is_dir, is_exec):
@@ -124,6 +146,8 @@ def put(src, dst, is_dir, is_exec):
         if os.path.lexists(dst):
             shutil.rmtree(dst)
         shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".DS_Store", "__pycache__"))
+        if os.path.exists(f"{dst}/{TMPL}"):
+            os.replace(f"{dst}/{TMPL}", f"{dst}/SKILL.md")
     else:
         shutil.copy2(src, dst)
         if is_exec:
