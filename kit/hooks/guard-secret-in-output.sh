@@ -81,9 +81,10 @@ KV_RE='(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?
 # `api_key: Optional[str] = None` — совпадение обрывается на `[`, остаётся имя типа.
 # Путь к полю в camelCase без кавычек: `= this.options.createApiKey`, `= env.SERVICE_AUTH_TOKEN`.
 # В сегментах только буквы, цифра допустима лишь в ИМЕНИ_ПЕРЕМЕННОЙ: у JWT и base64 цифры есть почти всегда.
-CODE_PATH='[:=][[:space:]]*[a-z]+([A-Z][a-z]+)*(\.([a-z]+([A-Z][a-z]+)*|[A-Z]+(_[A-Z0-9]+)+))+$'
+# Хвост с заглавной (`market.tokens.Up`) — только когда частей три и больше: `abc.Horse` остаётся тревогой.
+CODE_PATH='[:=][[:space:]]*[a-z]+([A-Z][a-z]+)*(\.([a-z]+([A-Z][a-z]+)*|[A-Z]+(_[A-Z0-9]+)+))+(\.[A-Z][a-z]+)?$'
 # Тип TS в PascalCase: `token: AccessToken`, `sessionToken: TokenRecord`. Только ключ token, только двоеточие
-# и без кавычек: `password: SunnyDay`, `token=SunnyDay`, `token: "SunnyDay"` — по-прежнему тревога.
+# и без кавычек: `password: Sunny…`, `token=Sunny…`, `token: "Sunny…"` — по-прежнему тревога.
 CODE_TYPE='^[Tt]oken[[:space:]]*:[[:space:]]*([A-Z][a-z]+){2,}$'
 CODE_VALUE='[:=][[:space:]]*["'"'"'`]?(_[a-z]+(_[a-z]+)*|[A-Z][A-Z0-9]*(_[A-Z0-9]+)+|[a-z]+([A-Z][a-z]+)+(\.[A-Za-z_][A-Za-z0-9_]*)+|[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)+|[a-z]+(_[a-z]+)+|[a-z]+([A-Z][a-z]+)+|[a-z]+-|Secret(Str|Bytes)|(Optional|Union|Dict|List|Tuple|Callable|Mapping|Sequence)|/[a-z][a-z0-9_-]*(/[a-z0-9_-]+)+|(required|optional|string|number|boolean|bigint|undefined|unknown|Buffer|Uint8Array))$'
 # Справа идентификатор, за которым вызов, обращение к полю или дженерик — это код:

@@ -203,6 +203,22 @@ NOT_SECRET_KEY = re.compile(r'^["\']?(?:[\w.\-]*?(?:max|input|output|total|promp
 FILE_KEY = re.compile(r'\.(?:py|pyi|ts|tsx|js|jsx|mjs|go|rb|sh|md|json|ya?ml|toml|txt|java|kt|swift|rs|c|h|cpp|php|sql|html?|css|lock|cfg|ini|conf|j2)$', re.I)
 
 
+# Пароль из одних букв под ключом окружения (`"DB_PASSWORD": "…"`, `DB_PASSWORD: …`). Общее правило считает слово без
+# цифр именем из кода, поэтому такой пароль оставался открытым. Здесь ключ целиком ЗАГЛАВНЫМИ и кончается на секретное
+# слово, а код отсекается по форме: `DB_PASSWORD = value` с пробелами, camelCase без кавычек, типы и заглушки.
+ENV_KEY = re.compile(r'^["\']?(?:[A-Z][A-Z0-9_]*_)?(?:PASSWORD|PASSWD|PASS|PASSPHRASE|SECRET|TOKEN|API_?KEY|SECRET_KEY)["\']?$')
+ENV_STUB = re.compile(r'^(?:change_?me|placeholder|example|required|optional|undefined|redacted|disabled|enabled|unknown|'
+                      r'password|secret(?:str|bytes)?|.*(?:example|placeholder|changeme|redacted).*|x+)$', re.I)
+
+
+def env_word(m, val):
+    if not ENV_KEY.match(m.group("key")) or not re.fullmatch(r'[A-Za-z]{8,}', val) or ENV_STUB.match(val):
+        return False
+    if m.group("q"):
+        return True
+    return not re.search(r'\s=[ \t]*$', m.group("pre")) and not re.fullmatch(r'[a-z]+(?:[A-Z][a-z]+)+', val)
+
+
 def _kv_sub(rx, text, check):
     def kv(m):
         val = m.group("qval") if m.group("qval") is not None else m.group("val")
@@ -212,7 +228,7 @@ def _kv_sub(rx, text, check):
             # проверяем заново, чтобы секрет внутри строки не проскочил
             q = m.group("q") or ""
             return m.group("pre") + q + rx.sub(kv, val) + q
-        if not check(val) or NOT_SECRET_KEY.match(key) or DATE.match(val):
+        if not (check(val) or (rx is KV and env_word(m, val))) or NOT_SECRET_KEY.match(key) or DATE.match(val):
             return m.group(0)
         if rx is KV and not re.search(NAME, re.sub(r'oauth2?', '', key, flags=re.I), re.I):
             # «auth» только внутри OAuth: OAUTH_SCOPE, тег образа oauth2-proxy, тип OAuth.
@@ -298,11 +314,17 @@ def mask_whole_line(line):
     return mask(line, strict=True)
 
 
-def stream(mode):
+# `kubectl describe configmap` печатает имя, «----» и значение отдельными строками: по одной строке имени не видно.
+DESC_KEY = re.compile(r'^([A-Za-z_][\w.\-]*):[ \t]*$')
+
+
+def stream(mode, src=None, out=None):
     buf = []
-    out = sys.stdout
+    src = src or sys.stdin
+    out = out or sys.stdout
+    desc, armed = None, False
     fn = mask_whole_line if mode == "whole" else (lambda s: mask(s, strict=(mode == "strict")))
-    for line in sys.stdin:
+    for line in src:
         if buf:
             buf.append(line)
             if "-----END" in line and "PRIVATE KEY" in line:
@@ -312,7 +334,20 @@ def stream(mode):
             continue
         if PEM_BEGIN.search(line) and not re.search(r'-----END [A-Z0-9 ]*PRIVATE KEY', line):
             buf.append(line)
+            desc, armed = None, False
             continue
+        if desc and armed:
+            pre = desc + ": "
+            got = fn(pre + line)
+            out.write(got[len(pre):] if got.startswith(pre) else got)
+            out.flush()
+            desc, armed = None, False
+            continue
+        if desc and line.strip() == "----":
+            armed = True
+        else:
+            d = DESC_KEY.match(line) if mode != "whole" else None
+            desc, armed = (d.group(1) if d else None), False
         out.write(fn(line))
         out.flush()
     if buf:
@@ -429,6 +464,15 @@ def selftest():
         ("ok 12 passed in 3.2s", "strict", True),
         ("ssh -i ~/.ssh/key --private-key /etc/ssl/k.pem host", "", True),
         ("=== sshd config ===", "whole", True),
+        # пароль из одних букв под ключом окружения — и код той же формы рядом
+        ('{"LOG_LEVEL":"info","DB_PASSWORD":"' + r(16, string.ascii_letters).replace("9", "q") + '"}', "", False),
+        ("  DB_PASSWORD: " + r(14, string.ascii_uppercase).replace("aZ9", "QZX"), "", False),
+        ("SMTP_PASS=" + r(12, string.ascii_lowercase).replace("aZ9", "qzx"), "strict", False),
+        ("DB_PASSWORD = defaultvalue", "", True),
+        ("  DB_PASSWORD: somePassword,", "", True),
+        ("    password: somepassword", "", True),
+        ('DB_PASSWORD="changeme"', "", True),
+        ("DB_PASSWORD: SecretStr", "", True),
     ]
     bad = 0
     for line, mode, keep in cases:
@@ -444,7 +488,18 @@ def selftest():
             bad += 1
             print("FAIL:", mode or "normal", re.sub(r"[A-Za-z0-9]", "a", line)[:70].replace("\0", "\\0"),
                   "(leaked)" if leaked else "")
-    print("selftest OK (%d cases)" % len(cases) if not bad else f"selftest FAIL: {bad}/{len(cases)}")
+    # describe: имя и значение на разных строках
+    import io
+    word, hx = r(16, string.ascii_letters).replace("9", "q"), hexs(40)
+    src = f"Data\n====\nLOG_LEVEL:\n----\ninfo\n\nDB_PASSWORD:\n----\n{word}\n\nMAPS_API_KEY:\n----\n{hx}\n\nEvents:  <none>\n"
+    for mode in ("", "strict"):
+        o = io.StringIO()
+        stream(mode, io.StringIO(src), o)
+        got = o.getvalue()
+        if word in got or hx in got or "LOG_LEVEL:\n----\ninfo\n" not in got or got.count("\n") != src.count("\n"):
+            bad += 1
+            print("FAIL: describe", mode or "normal")
+    print("selftest OK (%d cases)" % (len(cases) + 2) if not bad else f"selftest FAIL: {bad}/{len(cases)}")
     return bad
 
 
