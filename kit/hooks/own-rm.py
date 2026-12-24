@@ -202,6 +202,11 @@ def session_start(data):
 DELETES = re.compile(r"(?<![\w-])(?:rm|unlink|rmdir|rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|Remove-Item)(?![\w-])"
                      r"|\bos\.remove\b|\s-delete\b")
 
+LOOKS = {"ls", "cat", "head", "tail", "stat", "file", "find", "grep", "rg", "wc", "du", "df", "tree", "less", "test", "[", "diff",
+         "cmp", "readlink", "realpath", "basename", "dirname", "shasum", "sha1sum", "sha256sum", "md5", "md5sum", "jq", "sort", "uniq",
+         "cut", "echo", "printf", "pwd", "date", "true", "cd", "rm", "unlink", "rmdir", "sleep", "which", "lsof", "mdls", "open"}
+LOOK_REDIR = re.compile(r"\d?>&\d|&?\d?>>?\s*/dev/null")
+
 
 def not_run(b):
     """Команда не запускалась: "human" — отказал человек, "guard" — страж или сам Claude Code; запускалась — ""."""
@@ -214,26 +219,18 @@ def not_run(b):
     return "human" if c.startswith("The user doesn't want") else "guard"
 
 
-def aimed_at(p, command):
-    """Метила ли команда удаления в этот путь: назван он сам, его папка или маска над ними, полностью или после cd."""
-    targets, d = [], p.rstrip("/")
-    while d and os.path.basename(d) and d not in ("~", "$HOME", "${HOME}"):
-        targets.append(d)
-        d = os.path.dirname(d)
-    command = re.sub(r"(^|[\s;&|('\"])cd\s+[^\s;&|]+", r"\1", command)
-    for tok in re.split(r"[\s\"'`;&|()<>,]+", command):
-        tok = tok.rstrip("/")
-        if not tok or tok[0] == "-":
-            continue
-        full = tok[0] in "/~$"
-        if any(fnmatch.fnmatchcase(v, tok if full else "*/" + tok) for t in targets for v in variants(t)):
-            return True
-    return False
+def only_looks(cmd):
+    """Команда только смотрит или удаляет: после неё нельзя сказать, что файл создала сессия."""
+    try:
+        return ">" not in LOOK_REDIR.sub("", cmd) and all(os.path.basename(w[0]) in LOOKS for w, _ in walk(cmd))
+    except No:
+        return False
 
 
-def session_calls(data):
-    """Прежние вызовы инструментов этой сессии: [(текст, команда, отказ)]. Отказ — "" или not_run() у команды удаления.
-    Прочие вызовы, которые не запускались, и вызовы без ответа (текущий и соседние из того же сообщения) не в счёт."""
+def session_text(data):
+    """(тексты прежних вызовов этой сессии, тексты удалений, в которых отказал человек). Не в счёт вызовы, которые не
+    запускались, и вызовы без ответа: текущий и соседние из того же сообщения. После первого отказа в удалении не в счёт и
+    те, что только смотрят или пишут о файле: иначе хватило бы `ls` и повтора. Какой именно путь отклонён, не разбираем."""
     cur, calls, refused, answered = data.get("tool_use_id"), {}, {}, set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for line in fh:
@@ -249,18 +246,26 @@ def session_calls(data):
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "tool_use" and b.get("id") != cur:
-                    inp = b.get("input") or {}
-                    calls.setdefault(b.get("id"), (json.dumps(inp, ensure_ascii=False).replace("\\/", "/"),
-                                                   str(inp.get("command") or "")))
+                    calls.setdefault(b.get("id"), (b.get("name"), b.get("input") or {}))
                 elif b.get("type") == "tool_result" and not_run(b):
                     refused[b.get("tool_use_id")] = not_run(b)
-    return [(t, cmd, refused.get(i, "")) for i, (t, cmd) in calls.items()
-            if i in answered and (i not in refused or DELETES.search(cmd))]
-
-
-def said_no(p, calls):
-    """Человек отказал в удалении этого пути: тогда не помогает и то, что файл записала сессия."""
-    return any(why == "human" and aimed_at(p, cmd) for _, cmd, why in calls)
+    out, denied, strict = [], [], False
+    for i, (tool, inp) in calls.items():
+        cmd = str(inp.get("command") or "")
+        if i not in answered:
+            continue
+        if i in refused:
+            if DELETES.search(cmd):
+                strict = True
+                if refused[i] == "human":
+                    denied.append(cmd)
+            continue
+        if strict and tool == "Write":
+            inp = {"file_path": inp.get("file_path")}
+        elif strict and (tool != "Bash" or only_looks(cmd)):
+            continue
+        out.append(json.dumps(inp, ensure_ascii=False))
+    return "\n".join(out).replace("\\/", "/"), "\n".join(denied)
 
 
 def variants(p):
@@ -275,10 +280,15 @@ def variants(p):
     return ["~/" + rest, "$HOME/" + rest, "${HOME}/" + rest, f"/Users/{user}/" + rest, f"/home/{user}/" + rest]
 
 
-def mentioned(p, calls):
+def named(p, text):
+    """Встречается ли путь в тексте целиком, а не как начало другого имени."""
+    return any(mm.end() == len(text) or not (text[mm.end()].isalnum() or text[mm.end()] in "_-.")
+               for v in variants(p) for mm in re.finditer(re.escape(v), text))
+
+
+def mentioned(p, text):
     """Путь или его папка встречались в прежних командах сессии. Папка — не мельче трёх уровней: ~/projects/_misc/x,
-    /home/<я>/projects/_misc/x, /etc/restic/sub; ~/projects и /etc/restic не годятся.
-    Отказали в удалении этого пути — упоминания после отказа не в счёт: иначе хватило бы `ls` и повтора."""
+    /home/<я>/projects/_misc/x, /etc/restic/sub; ~/projects и /etc/restic не годятся."""
     user = os.path.basename(HOME)
     p = p.rstrip("/")
     m = re.match(rf"^(~|\$HOME|\$\{{HOME\}}|/Users/{re.escape(user)}|/home/{re.escape(user)}|/root)(/.*)?$", p)
@@ -287,22 +297,7 @@ def mentioned(p, calls):
     cands = [p]
     for k in range(len(comps) - 1, 2, -1):
         cands.append(head + "/" + "/".join(comps[:k]))
-
-    def named(c, text):
-        return any(mm.end() == len(text) or not (text[mm.end()].isalnum() or text[mm.end()] in "_-.")
-                   for v in variants(c) for mm in re.finditer(re.escape(v), text))
-
-    if said_no(p, calls):
-        return []
-    texts = []
-    for t, cmd, why in calls:
-        if not why:
-            texts.append(t)
-        elif aimed_at(p, cmd):
-            break
-    text = "\n".join(texts)
-    hits = [c for c in cands if named(c, text)]
-    return hits  # сам путь или папки, которые сессия называла; папка в счёт, только если создана в сессии
+    return [c for c in cands if named(c, text)]  # сам путь или папки, которые сессия называла; папка в счёт, только если создана в сессии
 
 
 # --- Что сессия записала сама: разбор прежних команд Bash, а не поиск слов в тексте ---
@@ -612,14 +607,14 @@ def git_clean(path):
     return subprocess.run(["git", "-C", d, "diff", "--quiet", "HEAD", "--", n], capture_output=True, timeout=5).returncode == 0
 
 
-def check_local(paths, start, calls, wrote):
+def check_local(paths, start, text, wrote):
     for p0, rec in paths:
         p = norm(p0)
         if not os.path.lexists(p):
             continue
         if os.path.islink(p):
             raise No(f"{p}: ссылка")
-        hits = mentioned(p0, calls) if birth_local(p) >= start else []
+        hits = mentioned(p0, text) if birth_local(p) >= start else []
         if p0.rstrip("/") in hits or any(birth_local(norm(h)) >= start for h in hits if os.path.isdir(norm(h))):
             continue
         if birth_local(p) >= start and not rec and os.path.isfile(p) \
@@ -630,8 +625,8 @@ def check_local(paths, start, calls, wrote):
         raise No(f"{p} создан до начала сессии или эта сессия его раньше не называла")
 
 
-def check_remote(ctx, paths, start, calls, wrote):
-    hits = {p: mentioned(p, calls) for p, _ in paths}
+def check_remote(ctx, paths, start, text, wrote):
+    hits = {p: mentioned(p, text) for p, _ in paths}
     extra = sorted({h for p, _ in paths if p.rstrip("/") not in hits[p] for h in hits[p]})
     allp = [p for p, _ in paths] + extra
     # `~` раскрывает внешняя оболочка, как у самого rm: под sudo $HOME другой.
@@ -731,13 +726,14 @@ def judge(data):
         raise No("не каждый rm в команде разобран")
     if groups:
         start = session_start(data)
-        calls = session_calls(data)
+        text, denied = session_text(data)
+        for p in (p for paths in groups.values() for p, _ in paths):
+            if named(p.rstrip("/"), denied):
+                raise No(f"{p}: удалять его человек уже отказал")
         names = {os.path.basename(p.rstrip("/")) for paths in groups.values() for p, _ in paths}
         found = []
 
         def wrote(where, p, born, changed, home):
-            if said_no(p, calls):
-                return False
             if not found:  # разбор транскрипта — только если простого пути не нашлось
                 found.append(session_writes(data, names))
             files, spans = found[0]
@@ -752,9 +748,9 @@ def judge(data):
 
         for (host, ssh, cont, sudo), paths in groups.items():
             if host or cont:
-                check_remote({"host": host, "ssh": list(ssh), "container": cont, "sudo": sudo}, paths, start, calls, wrote)
+                check_remote({"host": host, "ssh": list(ssh), "container": cont, "sudo": sudo}, paths, start, text, wrote)
             else:
-                check_local(paths, start, calls, wrote)
+                check_local(paths, start, text, wrote)
 
 
 def main():

@@ -65,6 +65,23 @@ said h6 "python3 -c \"import os; os.remove(os.path.expanduser('~/work/new/script
 said h7 'rm -f ~/work/new/human.txt' "The user doesn't want to proceed with this tool use."
 said h8 'ls -l ~/work/new/rel.txt ~/work/new/lib/a.txt ~/work/new/gen/a.txt ~/work/new/masked.log ~/work/new/scripted.txt' ok
 said h9 'echo n > ~/work/new/sibling.txt' ok
+# Остальные записи того же пути и вызовы не из Bash.
+mkdir -p "$H/work/new/dot" "$H/work/new/inner"
+for f in 'a b.txt' home.txt var.txt told.txt wrote.txt mine.txt read.txt inner/x.txt dot/x.txt; do echo n >"$H/work/new/$f"; done
+said k1 'echo n > ~/work/new/mine.txt && echo n > ~/work/new/read.txt' ok
+said k2 'rm -f ~/work/new/inner/x.txt' "$G"
+said k3 'cd ~/work/new/dot && rm -rf .' "$G"
+said k4 'rm -f "$HOME/work/new/a b.txt" "$HOME"/work/new/home.txt' "$G"
+said k5 'D=~/work/new; rm -f "$D/var.txt"' "$G"
+said k6 'cd ~/work/old && rm -f *' "The user doesn't want to proceed with this tool use."
+said k7 'cat ~/work/new/read.txt | grep n; rm -f ~/work/old/notes.txt' "$G"
+said k8 'ls -la ~/work/new/inner ~/work/new/dot "$HOME/work/new/a b.txt" ~/work/new/home.txt ~/work/new/var.txt 2>/dev/null; stat ~/work/new/var.txt' ok
+other() { # id, инструмент, вход
+  jq -cn --arg i "$1" --arg t "$2" --argjson in "$3" '{message:{content:[{type:"tool_use",id:$i,name:$t,input:$in}]}}' >>"$TR"
+  jq -cn --arg i "$1" '{message:{content:[{type:"tool_result",tool_use_id:$i,content:"ok"}]}}' >>"$TR"
+}
+other k9 SendMessage '{"message":"страж не дал удалить ~/work/new/told.txt"}'
+other k10 Write '{"file_path":"~/work/new/wrote.txt","content":"о файле ~/work/new/told.txt"}'
 
 decision() {
   local out
@@ -110,6 +127,15 @@ check ask 'rm -f ~/work/new/masked.log' 'refused by a mask, then looked at'
 check ask 'rm -f ~/work/new/scripted.txt' 'refused in a script, then looked at'
 check ask 'rm -f ~/work/new/human.txt' 'own file, but the user said no'
 check allow 'rm -f ~/work/new/sibling.txt' 'a refusal for a neighbour changes nothing'
+check ask 'rm -rf ~/work/new/inner' 'a file inside was refused, then the folder was looked at'
+check ask 'rm -rf ~/work/new/dot' 'refused as the current folder'
+check ask 'rm -f "$HOME/work/new/a b.txt"' 'name with a space'
+check ask 'rm -f ~/work/new/home.txt' 'refused with quotes inside the path'
+check ask 'rm -f ~/work/new/var.txt' 'refused through a variable'
+check ask 'rm -f ~/work/new/told.txt' 'named only in a message and in a text of another file'
+check allow 'rm -f ~/work/new/wrote.txt' 'written by the Write tool after a refusal'
+check allow 'rm -f ~/work/new/mine.txt' 'own file, the user said no in another folder'
+check allow 'rm -f ~/work/new/read.txt' 'own file that a refused command only read'
 ln -s "$H/work/old/notes.txt" "$H/work/new/link"
 check ask 'rm -f ~/work/new/link' 'symlink'
 
