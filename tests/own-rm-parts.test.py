@@ -266,5 +266,15 @@ check("ok", [WT, "cd ~/work/other && cat ../case/z > a.timer"], "rm -f ~/work/ot
 check("ask", [WR, "cd ~/work/case && git pull"], RM_O.replace("~", HOMEDIR), {O: OLD}, "Write поверх старого файла")
 check("ask", [NO, WR, "cd ~/work/case && git pull"], RM_O, {O: NEW}, "рядом с Write шла другая команда")
 
+# а вот замена того же файла через Write или Edit — помеха: время создания могло прийти от неё
+OVER = "cd ~/work/case && echo 1 > out.txt"
+check("ok", [NO, OVER], RM_O, {O: NEW}, "запись в папке из cd")
+check("ask", [NO, (*WR, {"type": "update"}), OVER], RM_O, {O: NEW}, "Write заменил файл, затем запись")
+check("ask", [NO, (*WR[:2], True), OVER], RM_O, {O: NEW}, "упавший Write, затем запись")
+ED = ("Edit", {"file_path": f"{HOMEDIR}/work/case/out.txt", "old_string": "a", "new_string": "b"}, False)
+check("ask", [NO, ED, OVER], RM_O, {O: NEW}, "Edit заменил файл, затем запись")
+check("ask", [NO, ED], RM_O, {O: NEW}, "один Edit файл своим не делает")
+check("ok", [NO, ("Edit", {"file_path": f"{HOMEDIR}/work/other/out.txt"}, False), OVER], RM_O, {O: NEW}, "Edit одноимённого файла в другой папке")
+
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)

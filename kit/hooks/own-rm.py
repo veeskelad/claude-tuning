@@ -541,15 +541,16 @@ def stamp(line):
 
 
 def session_writes(data, names):
-    """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь): [id]}, {id: (начало, конец)} и id
-    вызовов Write. Команды с ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления.
-    names — имена удаляемых файлов: остальные вызовы не разбираем."""
-    cur, began, spans, found, out, back, single = data.get("tool_use_id"), {}, {}, {}, {}, set(), set()
+    """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь): [id]}, {id: (начало, конец)} и
+    {id: (где, путь)} для Write и Edit: они трогают один известный файл. Edit своим файл не делает. Команды с ошибкой в
+    ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена удаляемых файлов:
+    остальные вызовы не разбираем."""
+    cur, began, spans, found, out, back, single = data.get("tool_use_id"), {}, {}, {}, {}, set(), {}
     with open(data.get("transcript_path") or "", "rb") as fh:
         for raw in fh:
             if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
                 continue
-            use = b'"tool_use"' in raw and (b'"Bash"' in raw or b'"Write"' in raw)
+            use = b'"tool_use"' in raw and any(t in raw for t in (b'"Bash"', b'"Write"', b'"Edit"'))
             if not use and not ((b'"tool_result"' in raw or b"<tool-use-id>" in raw) and any(c.encode() in raw for c in began)):
                 continue
             try:
@@ -565,11 +566,12 @@ def session_writes(data, names):
             for b in blocks if isinstance(blocks, list) else []:
                 if not isinstance(b, dict):
                     continue
-                if b.get("type") == "tool_use" and b.get("name") == "Write" and b.get("id"):
+                if b.get("type") == "tool_use" and b.get("name") in ("Write", "Edit") and b.get("id"):
                     path = place(str((b.get("input") or {}).get("file_path") or ""), None, False)
                     if path and os.path.basename(path) in names:
-                        single.add(b["id"])
-                        began[b["id"]], found[b["id"]] = at, {((None, None), path)}
+                        began[b["id"]], single[b["id"]] = at, ((None, None), path)
+                        if b["name"] == "Write":
+                            found[b["id"]] = {single[b["id"]]}
                 elif b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
                     began[b["id"]] = at
                     inp = b.get("input") or {}
@@ -596,7 +598,6 @@ def session_writes(data, names):
                     for key in found.get(i, ()):
                         out.setdefault(key, []).append(i)
     spans.update((i, (a, float("inf"))) for i, a in began.items())
-    # Write пишет ровно один известный файл: чужому пути он не помеха, в отличие от параллельной команды
     return out, spans, single
 
 
@@ -742,8 +743,13 @@ def judge(data):
             def full(x):
                 return home + x[1:] if x.startswith("~") else x
 
-            running = {i for i, (a, z) in spans.items() if a - CLOCK <= born <= z + CLOCK}
-            return any(w == where and full(x) == full(p.rstrip("/")) and running - single <= set(ids)
+            def same(key):
+                return key[0] == where and full(key[1]) == full(p.rstrip("/"))
+
+            # помеха — всё, что шло в это время и могло тронуть этот файл; Write и Edit другого файла не могли
+            running = {i for i, (a, z) in spans.items()
+                       if a - CLOCK <= born <= z + CLOCK and (i not in single or same(single[i]))}
+            return any(same((w, x)) and running <= set(ids)
                        and any(i in running and changed <= spans[i][1] + CLOCK for i in ids)
                        for (w, x), ids in files.items())
 
