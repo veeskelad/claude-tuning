@@ -258,5 +258,13 @@ check("ask", [NO, WR], f"ssh srv rm -f {HOMEDIR}/work/case/out.txt", {f"{HOMEDIR
 check("ask", [NO, ("Write", {"file_path": f"{HOMEDIR}/work/case/my.md", "content": "out.txt"}, False)], RM_O, {O: NEW}, "Write соседнего файла")
 check("ask", [NO, "ls -l ~/work/case/out.txt"], RM_O, {O: NEW}, "после отказа только посмотрели")
 
+# Write одноимённого файла рядом по времени другому пути не мешает
+WT = ("Write", {"file_path": f"{HOMEDIR}/work/case/a.timer", "content": "x"}, False)
+UP = "cd ~/work/case && scp a.timer srv:.config/systemd/user/"
+check("ok", [WT, UP], f"ssh srv rm -f {T}", {T: NEW}, "Write и сразу scp")
+check("ok", [WT, "cd ~/work/other && cat ../case/z > a.timer"], "rm -f ~/work/other/a.timer", {"~/work/other/a.timer": NEW}, "Write и запись в другой папке")
+check("ask", [WR, "cd ~/work/case && git pull"], RM_O.replace("~", HOMEDIR), {O: OLD}, "Write поверх старого файла")
+check("ask", [NO, WR, "cd ~/work/case && git pull"], RM_O, {O: NEW}, "рядом с Write шла другая команда")
+
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)

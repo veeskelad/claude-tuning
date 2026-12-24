@@ -200,7 +200,7 @@ def session_start(data):
 
 # Команда или встроенный скрипт удаляет: те же формы, что DEL_RE в safety-guard.sh.
 DELETES = re.compile(r"(?<![\w-])(?:rm|unlink|rmdir|rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|Remove-Item)(?![\w-])"
-                     r"|\bos\.remove\b|\s-delete\b|\bgit\b[^;&|\n]*\sclean\b")
+                     r"|\bos\.remove\b|\s-delete\b|\bgit\b[^;&|\n]*\s(?:clean|worktree\s+remove)\b")
 
 # Так страж отвечает на удаление, даже если в самой команде его не видно: `python3 clean.py`.
 REFUSED = re.compile(r"Удаление не своего|удаляет файлы")
@@ -541,9 +541,10 @@ def stamp(line):
 
 
 def session_writes(data, names):
-    """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь): [id]} и {id: (начало, конец)}. Команды с
-    ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена удаляемых файлов: остальные команды не разбираем."""
-    cur, began, spans, found, out, back = data.get("tool_use_id"), {}, {}, {}, {}, set()
+    """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь): [id]}, {id: (начало, конец)} и id
+    вызовов Write. Команды с ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления.
+    names — имена удаляемых файлов: остальные вызовы не разбираем."""
+    cur, began, spans, found, out, back, single = data.get("tool_use_id"), {}, {}, {}, {}, set(), set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for raw in fh:
             if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
@@ -567,6 +568,7 @@ def session_writes(data, names):
                 if b.get("type") == "tool_use" and b.get("name") == "Write" and b.get("id"):
                     path = place(str((b.get("input") or {}).get("file_path") or ""), None, False)
                     if path and os.path.basename(path) in names:
+                        single.add(b["id"])
                         began[b["id"]], found[b["id"]] = at, {((None, None), path)}
                 elif b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
                     began[b["id"]] = at
@@ -594,7 +596,8 @@ def session_writes(data, names):
                     for key in found.get(i, ()):
                         out.setdefault(key, []).append(i)
     spans.update((i, (a, float("inf"))) for i, a in began.items())
-    return out, spans
+    # Write пишет ровно один известный файл: чужому пути он не помеха, в отличие от параллельной команды
+    return out, spans, single
 
 
 def git_clean(path):
@@ -734,13 +737,13 @@ def judge(data):
         def wrote(where, p, born, changed, home):
             if not found:  # разбор транскрипта — только если простого пути не нашлось
                 found.append(session_writes(data, names))
-            files, spans = found[0]
+            files, spans, single = found[0]
 
             def full(x):
                 return home + x[1:] if x.startswith("~") else x
 
             running = {i for i, (a, z) in spans.items() if a - CLOCK <= born <= z + CLOCK}
-            return any(w == where and full(x) == full(p.rstrip("/")) and running <= set(ids)
+            return any(w == where and full(x) == full(p.rstrip("/")) and running - single <= set(ids)
                        and any(i in running and changed <= spans[i][1] + CLOCK for i in ids)
                        for (w, x), ids in files.items())
 

@@ -159,6 +159,7 @@ one() { # ждём, имя случая, команда, ответ на неё
 one ask 'deletion cut off, then repeated' 'rm -f ~/work/new/unclean.txt' '[Request interrupted by user for tool use]'
 one ask 'the user refused a script' 'python3 ~/work/new/clean.py' "The user doesn't want to proceed with this tool use."
 one ask 'git clean refused' 'cd ~/work/new && git clean -fdx' 'PreToolUse:Bash hook error: Команда стирает незакоммиченное'
+one ask 'git worktree remove refused' 'cd ~/work/new && git worktree remove -f foreign && git branch -D foreign' 'PreToolUse:Bash hook error: Удаление ветки с силой'
 one allow 'refusal of another kind' 'cat ~/.ssh/key' 'PreToolUse:Bash hook error: Не показываю приватный ключ'
 : >"$TR"
 jq -cn '{message:{content:[{type:"tool_use",id:"e1",name:"Edit",input:{file_path:"~/x"}}]}}' >>"$TR"
