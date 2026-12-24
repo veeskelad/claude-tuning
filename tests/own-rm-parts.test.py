@@ -186,5 +186,14 @@ check("ask", "cd ~/a && sudo cd ~/work/case && echo 1 > out.txt", RM_O, {O: NEW}
 check("ask", "sudo scp a.txt srv:/srv/app/data/", RM_D, {D: NEW}, "sudo scp: вход по настройкам root")
 check("ask", 'cd ~/work/case && echo "<<EOF"\ncd ~/b\necho EOF\nEOF\necho 1 > out.txt', RM_O, {O: NEW}, "<< в кавычках")
 
+# четвёртое ревью
+for c in ("sed 's|a|b|' -i out.txt", "sed --in-place s/a/b/ out.txt", "/bin/mv b out.txt", "yq -i .a=1 out.txt", "patch out.txt f.diff"):
+    check("ask", f"{CP} && {c}", RM_O, {O: NEW}, f"замена: {c}")
+check("ask", "scp a.txt srv:/srv/app/data/ && ssh srv bash -s <<'EOF'\ncd /srv/app/data && sed -i s/x/y/ a.txt\nEOF", RM_D, {D: NEW},
+      "скрипт через heredoc")
+check("ask", "scp a.txt srv:app/x/", "ssh srv \"sudo bash -c 'rm -f ~/app/x/a.txt'\"", {"~/app/x/a.txt": NEW}, "~ под sudo bash -c")
+check("ok", "scp a.txt srv:/srv/app/data/", f"ssh srv \"sudo bash -c 'rm -f {D}'\"", {D: NEW}, "полный путь под sudo bash -c")
+check("ask", "scp a.txt srv:/srv/app/data/", f"sudo ssh srv rm -f {D}", {D: NEW}, "sudo ssh: вход по настройкам root")
+
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)

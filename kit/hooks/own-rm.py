@@ -109,8 +109,8 @@ def walk(text, ctx=None, depth=0):
             continue
         prog = os.path.basename(words[0])
         if prog == "ssh":
-            if c["host"] or c["container"]:
-                raise No("ssh внутри ssh или контейнера")
+            if c["host"] or c["container"] or c["sudo"]:
+                raise No("ssh внутри ssh или контейнера либо под sudo")
             i, opts = 1, []
             while i < len(words) and words[i].startswith("-"):
                 f = words[i]
@@ -141,7 +141,8 @@ def walk(text, ctx=None, depth=0):
         if prog in ("bash", "sh", "zsh", "dash") and "-c" in words:
             k = words.index("-c")
             if k + 1 < len(words):
-                yield from walk(words[k + 1], c, depth + 1)
+                # `~` внутри sudo bash -c раскроет уже root, а проверяем мы папку того, кто вошёл
+                yield from walk(words[k + 1], dict(c, root_home=True) if c["sudo"] else c, depth + 1)
             continue
         yield words, c
 
@@ -258,7 +259,7 @@ HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2")
 KEYWORDS = {"for", "if", "while", "until", "case", "select", "function", "do", "then", "else", "{", "}", "!", "[["}
 UNSURE = {"exit", "return", "exec", "kill", "eval", "source", ".", "pushd", "popd", "export", "alias", "trap", "set"}
 # Рядом с такой программой `>` или cp ничего не доказывают: она могла заменить старый файл новым.
-REPLACES = re.compile(r"(?<![\w./-])(?:mv|rsync|tar|unzip|git|install|perl|ln|rm|sed(?=[^|;&\n]*\s-\w*i))(?![\w.-])")
+REPLACES = re.compile(r"(?<![\w.-])(?:mv|rsync|tar|unzip|git|install|perl|ln|rm|patch|yq|g?sed(?=[^\n]*\s(?:-\w*i|--in-place)))(?![\w./-])")
 # Поля ответа Bash: ушла в фон, прервана, код 1 у grep или diff, скрытый сбой.
 NOT_DONE = ("backgroundTaskId", "interrupted", "returnCodeInterpretation", "exitMeaning", "hiddenRunFailure")
 NEUTRAL_SSH_O = re.compile(r"^(BatchMode|ConnectTimeout|ServerAliveInterval|LogLevel)=", re.I)
@@ -454,14 +455,17 @@ def writes(text, where, cwd, sure, out):
                 name = os.path.basename(s.split(":", 1)[-1] if prog == "scp" else s)
                 if name:
                     add(to, dst.rstrip("/") + "/" + name, base)
-        elif prog == "ssh" and not remote:
+        elif prog == "ssh":
             i = 1
             while i < len(words) and words[i].startswith("-"):
                 i += 2 if len(words[i]) == 2 and words[i][1] in SSH_FLAG_VALUE else 1
-            if i + 1 < len(words) and neutral_ssh(words[1:i]) and not words[i + 1].startswith("-"):
-                user, _, host = words[i].rpartition("@")
-                writes(" ".join(words[i + 1:]), (host, user or None), "~", True, out)
-        elif prog in ("bash", "sh", "zsh", "dash") and len(words) == 3 and words[1] == "-c" and not sudo:
+            if remote or i + 1 >= len(words) or not neutral_ssh(words[1:i]) or words[i + 1].startswith("-"):
+                raise No("неясно, что и где выполнил ssh")
+            user, _, host = words[i].rpartition("@")
+            writes(" ".join(words[i + 1:]), (host, user or None), "~", True, out)
+        elif prog in ("bash", "sh", "zsh", "dash"):
+            if len(words) != 3 or words[1] != "-c" or sudo:
+                raise No("неясно, что выполнила оболочка")  # bash -s <<EOF, bash x.sh
             writes(words[2], where, cwd, True, out)
 
 
@@ -631,6 +635,8 @@ def judge(data):
                 raise No(why)
             if temp_path(p):
                 continue
+            if ctx.get("root_home") and p.startswith("~"):
+                raise No(f"{p}: под sudo это другая папка")
             key = (ctx["host"], tuple(ctx["ssh"]), ctx["container"], ctx["sudo"])
             groups.setdefault(key, []).append((p, rec))
     if found != raw_rm:
