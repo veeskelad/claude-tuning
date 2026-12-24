@@ -197,22 +197,23 @@ def session_start(data):
     return b
 
 
-def answer(b):
-    """Текст ответа инструмента."""
+DELETES = re.compile(r"(?<![\w.-])(?:rm|unlink|rmdir)(?![\w.-])|\s-delete\b")
+
+
+def not_run(b):
+    """Ответ говорит, что вызов не запускался: отказ стража, человека или самого Claude Code."""
     c = b.get("content")
     if isinstance(c, list):
         c = "".join(x.get("text") or "" for x in c if isinstance(x, dict))
-    return c if isinstance(c, str) else ""
+    c = c if isinstance(c, str) else ""
+    return bool(b.get("is_error")) and (not c.startswith("Exit code") or "Claude Code did not run this command" in c[:300])
 
 
-def session_text(data):
-    """Тексты прежних вызовов инструментов этой сессии, без текущего и без тех, что не запускались: иначе отклонённый rm
-    сам назвал бы путь, и его повтор прошёл бы. Не запускался — ответ с ошибкой, но без кода выхода. rm без ответа тоже
-    не в счёт: это соседний вызов из того же сообщения."""
-    tr, cur = data.get("transcript_path") or "", data.get("tool_use_id")
-    cmd = (data.get("tool_input") or {}).get("command") or ""
-    out, refused, answered = [], set(), set()
-    with open(tr, "rb") as fh:
+def session_calls(data):
+    """Прежние вызовы инструментов этой сессии: [(текст, отклонённое ли это удаление)]. Прочие вызовы, которые не
+    запускались, и вызовы без ответа (текущий и соседние из того же сообщения) не в счёт."""
+    cur, calls, refused, answered = data.get("tool_use_id"), {}, set(), set()
+    with open(data.get("transcript_path") or "", "rb") as fh:
         for line in fh:
             if b'"tool_result"' in line:
                 answered.update(x.decode() for x in re.findall(rb'"tool_use_id":\s*"([^"]+)"', line))
@@ -226,13 +227,12 @@ def session_text(data):
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "tool_use" and b.get("id") != cur:
-                    out.append((b.get("id"), json.dumps(b.get("input"), ensure_ascii=False)))
-                elif b.get("type") == "tool_result" and b.get("is_error") and not answer(b).startswith("Exit code"):
+                    inp = b.get("input") or {}
+                    calls.setdefault(b.get("id"), (json.dumps(inp, ensure_ascii=False).replace("\\/", "/"),
+                                                   bool(DELETES.search(str(inp.get("command") or "")))))
+                elif b.get("type") == "tool_result" and not_run(b):
                     refused.add(b.get("tool_use_id"))
-    if not cur and out and cmd and json.dumps({"command": cmd}, ensure_ascii=False)[1:-1] in out[-1][1]:
-        out.pop()  # id нет во входе: последний вызов и есть текущий
-    ran = [t for i, t in out if i not in refused and (i in answered or not re.search(r"(?<![\w.-])rm(?![\w.-])", t))]
-    return "\n".join(ran).replace("\\/", "/")
+    return [(t, i in refused) for i, (t, deletes) in calls.items() if i in answered and (i not in refused or deletes)]
 
 
 def variants(p):
@@ -247,9 +247,10 @@ def variants(p):
     return ["~/" + rest, "$HOME/" + rest, "${HOME}/" + rest, f"/Users/{user}/" + rest, f"/home/{user}/" + rest]
 
 
-def mentioned(p, text):
+def mentioned(p, calls):
     """Путь или его папка встречались в прежних командах сессии. Папка — не мельче трёх уровней: ~/projects/_misc/x,
-    /home/<я>/projects/_misc/x, /etc/restic/sub; ~/projects и /etc/restic не годятся."""
+    /home/<я>/projects/_misc/x, /etc/restic/sub; ~/projects и /etc/restic не годятся.
+    Отказали в удалении этого пути — упоминания после отказа не в счёт: иначе хватило бы `ls` и повтора."""
     user = os.path.basename(HOME)
     p = p.rstrip("/")
     m = re.match(rf"^(~|\$HOME|\$\{{HOME\}}|/Users/{re.escape(user)}|/home/{re.escape(user)}|/root)(/.*)?$", p)
@@ -258,13 +259,19 @@ def mentioned(p, text):
     cands = [p]
     for k in range(len(comps) - 1, 2, -1):
         cands.append(head + "/" + "/".join(comps[:k]))
-    hits = []
-    for c in cands:
-        for v in variants(c):
-            if any(mm.end() == len(text) or not (text[mm.end()].isalnum() or text[mm.end()] in "_-.")
-                   for mm in re.finditer(re.escape(v), text)):
-                hits.append(c)
-                break
+
+    def named(c, text):
+        return any(mm.end() == len(text) or not (text[mm.end()].isalnum() or text[mm.end()] in "_-.")
+                   for v in variants(c) for mm in re.finditer(re.escape(v), text))
+
+    texts = []
+    for t, refused in calls:
+        if not refused:
+            texts.append(t)
+        elif named(p, t):
+            break
+    text = "\n".join(texts)
+    hits = [c for c in cands if named(c, text)]
     return hits  # сам путь или папки, которые сессия называла; папка в счёт, только если создана в сессии
 
 
@@ -575,14 +582,14 @@ def git_clean(path):
     return subprocess.run(["git", "-C", d, "diff", "--quiet", "HEAD", "--", n], capture_output=True, timeout=5).returncode == 0
 
 
-def check_local(paths, start, text, wrote):
+def check_local(paths, start, calls, wrote):
     for p0, rec in paths:
         p = norm(p0)
         if not os.path.lexists(p):
             continue
         if os.path.islink(p):
             raise No(f"{p}: ссылка")
-        hits = mentioned(p0, text) if birth_local(p) >= start else []
+        hits = mentioned(p0, calls) if birth_local(p) >= start else []
         if p0.rstrip("/") in hits or any(birth_local(norm(h)) >= start for h in hits if os.path.isdir(norm(h))):
             continue
         if birth_local(p) >= start and not rec and os.path.isfile(p) \
@@ -593,8 +600,8 @@ def check_local(paths, start, text, wrote):
         raise No(f"{p} создан до начала сессии или эта сессия его раньше не называла")
 
 
-def check_remote(ctx, paths, start, text, wrote):
-    hits = {p: mentioned(p, text) for p, _ in paths}
+def check_remote(ctx, paths, start, calls, wrote):
+    hits = {p: mentioned(p, calls) for p, _ in paths}
     extra = sorted({h for p, _ in paths if p.rstrip("/") not in hits[p] for h in hits[p]})
     allp = [p for p, _ in paths] + extra
     # `~` раскрывает внешняя оболочка, как у самого rm: под sudo $HOME другой.
@@ -694,7 +701,7 @@ def judge(data):
         raise No("не каждый rm в команде разобран")
     if groups:
         start = session_start(data)
-        text = session_text(data)
+        calls = session_calls(data)
         names = {os.path.basename(p.rstrip("/")) for paths in groups.values() for p, _ in paths}
         found = []
 
@@ -713,9 +720,9 @@ def judge(data):
 
         for (host, ssh, cont, sudo), paths in groups.items():
             if host or cont:
-                check_remote({"host": host, "ssh": list(ssh), "container": cont, "sudo": sudo}, paths, start, text, wrote)
+                check_remote({"host": host, "ssh": list(ssh), "container": cont, "sudo": sudo}, paths, start, calls, wrote)
             else:
-                check_local(paths, start, text, wrote)
+                check_local(paths, start, calls, wrote)
 
 
 def main():

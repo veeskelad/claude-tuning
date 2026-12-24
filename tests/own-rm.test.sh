@@ -26,22 +26,32 @@ echo n >"$H/work/new/out.txt"
 echo n >"$H/work/new/unnamed.txt"
 mkdir -p "$H/work/new/build/sub"
 echo n >"$H/work/new/build/sub/a.txt"
-# Прежние команды сессии называют эти пути.
-for c in 'mkdir -p ~/work/new/build && echo n > ~/work/new/out.txt' 'cat ~/work/old/notes.txt'; do
-  jq -cn --arg c "$c" '{message:{content:[{type:"tool_use",id:"t0",name:"Bash",input:{command:$c}}]}}' >>"$TR"
-done
-# Вызовы, которые не запускались, путь не называют: отказ стража, отказ человека, соседний rm без ответа.
-said() { # id, команда, текст ошибки или пусто
+# Прежние вызовы сессии и ответы на них.
+said() { # id, команда, текст ошибки, ok или пусто (ответа нет)
   jq -cn --arg i "$1" --arg c "$2" '{message:{content:[{type:"tool_use",id:$i,name:"Bash",input:{command:$c}}]}}' >>"$TR"
+  [ "$3" != ok ] || { jq -cn --arg i "$1" '{message:{content:[{type:"tool_result",tool_use_id:$i,content:"ok"}]}}' >>"$TR"; return; }
   [ -z "$3" ] || jq -cn --arg i "$1" --arg e "$3" '{message:{content:[{type:"tool_result",tool_use_id:$i,is_error:true,content:$e}]}}' >>"$TR"
 }
-for f in refused denied pending failed mixed; do echo n >"$H/work/new/$f.txt"; done
+said t1a 'mkdir -p ~/work/new/build && echo n > ~/work/new/out.txt' ok
+said t1b 'cat ~/work/old/notes.txt' ok
+# Вызовы, которые не запускались, путь не называют: отказ стража, человека или Claude Code, соседний вызов без ответа.
+# После отказа в удалении не считаются и простые упоминания.
+for f in refused denied pending failed mixed lines found old_bash looked before; do echo n >"$H/work/new/$f.txt"; done
 said r1 'rm -f ~/work/new/refused.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
 said r2 'rm -f ~/work/new/denied.txt' "The user doesn't want to proceed with this tool use."
 said r3 'rm -f ~/work/new/pending.txt' ''
 said r4 'echo n > ~/work/new/failed.txt; false' 'Exit code 1'
-said r5 'rm -f ~/work/new/mixed.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
-said r6 'echo n > ~/work/new/mixed.txt; false' 'Exit code 1'
+said r5 'cat > ~/work/new/mixed.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
+said r5b 'echo n > ~/work/new/mixed.txt' ok
+said r6 "cd ~/x
+rm -f ~/work/new/lines.txt" ''
+said r7 'find ~/work/new/found.txt -delete' ''
+said r8 'rm -f ~/work/new/old_bash.txt' 'Exit code 126
+Claude Code did not run this command: this shell (bash 3.2.57) is too old'
+said r9 'rm -f ~/work/new/looked.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
+said r10 'ls -l ~/work/new/looked.txt' ok
+said r11 'echo n > ~/work/new/before.txt' ok
+said r12 'rm -f ~/work/new/before.txt ~/work/old/notes.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
 
 decision() {
   local out
@@ -74,7 +84,12 @@ check ask 'rm -f ~/work/new/refused.txt' 'repeat of a deletion the guard refused
 check ask 'rm -f ~/work/new/denied.txt' 'repeat of a deletion the user denied'
 check ask 'rm -f ~/work/new/pending.txt' 'named only by a parallel rm that has no answer yet'
 check allow 'rm -f ~/work/new/failed.txt' 'named by a command that ran and failed'
-check allow 'rm -f ~/work/new/mixed.txt' 'refused once, but another command that ran named it'
+check allow 'rm -f ~/work/new/mixed.txt' 'a refused write does not hide a later one that ran'
+check ask 'rm -f ~/work/new/lines.txt' 'parallel rm on its own line'
+check ask 'rm -f ~/work/new/found.txt' 'parallel find -delete'
+check ask 'rm -f ~/work/new/old_bash.txt' 'refused by Claude Code itself'
+check ask 'rm -f ~/work/new/looked.txt' 'refused, then only looked at'
+check allow 'rm -f ~/work/new/before.txt' 'named before a refusal caused by another file'
 ln -s "$H/work/old/notes.txt" "$H/work/new/link"
 check ask 'rm -f ~/work/new/link' 'symlink'
 
