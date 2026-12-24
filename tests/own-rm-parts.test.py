@@ -39,7 +39,7 @@ class At(tuple):
 
 
 def verdict(prev, cmd, births, home):
-    """prev — прежние вызовы: команда Bash или (инструмент, вход, ошибка ли в ответе, поля ответа). births: путь -> время создания;
+    """prev — прежние вызовы: команда Bash или (инструмент, вход, ошибка в ответе или её текст, поля ответа). births: путь -> время создания;
     путь с `/` на конце — папка, нет пути — нет файла. home — домашняя папка на сервере."""
     kinds = {p.rstrip("/"): "directory" if p.endswith("/") else "regular file" for p in births}
     # значение — время создания или (создание, изменение); без второго файл не меняли
@@ -61,7 +61,7 @@ def verdict(prev, cmd, births, home):
         f.write(json.dumps({"timestamp": iso(ran[0]), "message": {"content": [
             {"type": "tool_use", "id": f"call{i}", "name": tool, "input": inp}]}}, ensure_ascii=False) + "\n")
         f.write(json.dumps({"timestamp": iso(ran[1]), "toolUseResult": dict({"stdout": ""}, **extra), "message": {"content": [
-            {"type": "tool_result", "tool_use_id": f"call{i}", "is_error": err, "content": ""}]}}) + "\n")
+            {"type": "tool_result", "tool_use_id": f"call{i}", "is_error": bool(err), "content": err if isinstance(err, str) else ""}]}}) + "\n")
         if len(ran) > 2:  # уведомление о конце фоновой команды
             f.write(json.dumps({"timestamp": iso(ran[2]), "message": {"content": f"<tool-use-id>call{i}</tool-use-id>"}}) + "\n")
     f.flush()
@@ -73,7 +73,7 @@ def verdict(prev, cmd, births, home):
     path.isdir = lambda p: p in local and kinds[local[p]] == "directory"
     path.isfile = lambda p: p in local and kinds[local[p]] != "directory"
     real = m.os.stat
-    m.os.stat = lambda p, *a, **k: SimpleNamespace(st_ctime=births[local[p]][1]) if p in local else real(p, *a, **k)
+    m.os.stat = lambda p, *a, **k: SimpleNamespace(st_ctime=births[local[p]][1], st_dev=0, st_ino=local[p]) if p in local else real(p, *a, **k)
     try:
         m.judge({"tool_input": {"command": cmd}, "tool_use_id": "now", "transcript_path": f.name})
         return "ok"
@@ -244,6 +244,62 @@ for name, c in (("фоновая", BG), ("ушла в фон сама", BT)):
     check("ask", [At(c, (START + 5, START + 6)), CP], RM_O, {O: NEW}, f"{name}, ещё идёт")
     check("ask", [At(c, (START + 5, START + 6, START + 55)), CP], RM_O, {O: NEW}, f"{name}, кончилась позже записи")
     check("ok", [At(c, (START + 5, START + 6, START + 20)), CP], RM_O, {O: NEW}, f"{name}, кончилась раньше")
+
+# после отказа в удалении доказывает только запись
+NO = At(("Bash", {"command": RM_O}, "PreToolUse:Bash hook error: Удаление не своего файла"), (START + 5, START + 6))
+check("ok", [NO, CP], RM_O, {O: NEW}, "записан после отказа")
+check("ok", [NO, "echo 1 > ~/work/case/out.txt"], RM_O, {O: NEW}, "записан после отказа по полному пути")
+HOMEDIR = os.path.expanduser("~")
+WR = ("Write", {"file_path": f"{HOMEDIR}/work/case/out.txt", "content": "x"}, False)
+check("ok", [NO, WR], RM_O, {O: NEW}, "записан Write после отказа")
+check("ask", [NO, (*WR, {"type": "update"})], RM_O, {O: NEW}, "Write заменил готовый файл")
+check("ask", [NO, WR], RM_O, {O: EARLY}, "Write поверх готового файла")
+check("ask", [NO, WR], f"ssh srv rm -f {HOMEDIR}/work/case/out.txt", {f"{HOMEDIR}/work/case/out.txt": NEW}, "Write здесь, удаляют на сервере")
+check("ask", [NO, ("Write", {"file_path": f"{HOMEDIR}/work/case/my.md", "content": "out.txt"}, False)], RM_O, {O: NEW}, "Write соседнего файла")
+check("ask", [NO, "ls -l ~/work/case/out.txt"], RM_O, {O: NEW}, "после отказа только посмотрели")
+
+ED = ("Edit", {"file_path": f"{HOMEDIR}/work/case/out.txt", "old_string": "a", "new_string": "b"}, False)
+# Write одноимённого файла рядом по времени другому пути не мешает
+WT = ("Write", {"file_path": f"{HOMEDIR}/work/case/a.timer", "content": "x"}, False)
+UP = "cd ~/work/case && scp a.timer srv:.config/systemd/user/"
+check("ok", [WT, UP], f"ssh srv rm -f {T}", {T: NEW}, "Write и сразу scp")
+check("ok", [WT, "cd ~/work/other && cat ../case/z > a.timer"], "rm -f ~/work/other/a.timer", {"~/work/other/a.timer": NEW}, "Write и запись в другой папке")
+check("ask", [WR, "cd ~/work/case && git pull"], RM_O.replace("~", HOMEDIR), {O: OLD}, "Write поверх старого файла")
+check("ok", [NO, WR, "cd ~/work/case && git pull"], RM_O, {O: NEW}, "новый файл через Write, рядом шла другая команда")
+# после отказа: полный путь в команде и время создания — этого достаточно
+RP, PULL = "/home/me/jobs/x/a.txt", "cd ~/repo && git pull"
+RRM = f"ssh srv rm -f {RP}"
+for cmd in (f"ssh srv 'mkdir -p /home/me/jobs/x'; ssh srv 'echo 1 > {RP}'; mkdir -p ~/z; ls ~/z", f"scp a.txt srv:{RP}; ls",
+            f"ssh srv 'echo 1 | tee {RP}'; ls"):
+    check("ok", [NO, cmd, PULL], RRM, {RP: NEW}, f"полный путь: {cmd}")
+    check("ask", [NO, cmd, PULL], RRM, {RP: EARLY}, f"файл был раньше: {cmd}")
+check("ask", [NO, "ssh srv 'cd jobs/x && echo 1 > a.txt'", PULL], RRM, {RP: NEW}, "неполный путь, рядом шла другая команда", home="/home/me")
+check("ask", [NO, "scp a.txt srv:/home/me/jobs/x/; ls"], RRM, {RP: NEW}, "названа только папка, исход scp неизвестен")
+check("ask", [NO, f"ssh srv 'cat {RP}'; ls"], RRM, {RP: NEW}, "полный путь только прочитали")
+check("ask", [NO, f"ssh other 'echo 1 > {RP}'; ls"], RRM, {RP: NEW}, "полный путь на другом сервере")
+check("ask", [NO, ED, f"echo 1 > {HOMEDIR}/work/case/out.txt; ls"], RM_O, {O: NEW}, "полный путь, но рядом Edit этого файла")
+
+# а вот замена того же файла через Write или Edit — помеха: время создания могло прийти от неё
+OVER = "cd ~/work/case && echo 1 > out.txt"
+check("ok", [NO, OVER], RM_O, {O: NEW}, "запись в папке из cd")
+check("ask", [NO, (*WR, {"type": "update"}), OVER], RM_O, {O: NEW}, "Write заменил файл, затем запись")
+check("ok", [NO, (*WR[:2], True), OVER], RM_O, {O: NEW}, "упавший Write файл не тронул")
+check("ok", [("Edit", {"file_path": f"{HOMEDIR}/work/case/out.txt"}, True), OVER], RM_O, {O: NEW}, "упавший Edit без отказов")
+for tool, key, path in (("Edit", "file_path", "work/x/../case/out.txt"), ("Write", "file_path", "work/x/../case/out.txt"),
+                        ("MultiEdit", "file_path", "work/case/out.txt"), ("NotebookEdit", "notebook_path", "work/case/out.txt")):
+    ALIAS = (tool, {key: f"{HOMEDIR}/{path}"}, False, {"type": "update"})
+    check("ask", [NO, ALIAS, OVER], RM_O, {O: NEW}, f"{tool} {path}, затем запись")
+    check("ok", [ALIAS, OVER], RM_O, {O: NEW}, f"то же без отказов: {tool} {path}")
+check("ok", [NO, ("Edit", {"file_path": "/tmp/a\0b"}, False), OVER], RM_O, {O: NEW}, "нулевой байт в чужом пути")
+with tempfile.TemporaryDirectory() as tmp:
+    m.os.mkdir(f"{tmp}/real")
+    m.os.symlink(f"{tmp}/real", f"{tmp}/link")
+    open(f"{tmp}/real/a.txt", "w").close()
+    assert m.same_file(f"{tmp}/link/a.txt", f"{tmp}/real/a.txt"), "путь через ссылку — тот же файл"
+    assert m.same_file(f"{tmp}/real/A.txt", f"{tmp}/real/a.txt") == m.os.path.exists(f"{tmp}/real/A.txt"), "регистр — как на этом диске"
+check("ask", [NO, ED, OVER], RM_O, {O: NEW}, "Edit заменил файл, затем запись")
+check("ask", [NO, ED], RM_O, {O: NEW}, "один Edit файл своим не делает")
+check("ok", [NO, ("Edit", {"file_path": f"{HOMEDIR}/work/other/out.txt"}, False), OVER], RM_O, {O: NEW}, "Edit одноимённого файла в другой папке")
 
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)

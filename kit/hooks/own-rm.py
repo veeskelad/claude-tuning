@@ -21,6 +21,7 @@ xargs и find, ссылки, мелкие пути (/etc, ~/projects), служ�
 Модуль: walk(cmd) отдаёт простые команды с контекстом (хост, параметры ssh, контейнер, sudo), его берёт
 service-postcheck.py.
 """
+import fnmatch
 import json
 import os
 import re
@@ -197,25 +198,118 @@ def session_start(data):
     return b
 
 
+# Команда или встроенный скрипт удаляет: те же формы, что DEL_RE в safety-guard.sh.
+CODE_DELETES = re.compile(r"\b(?:rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|os\.(?:remove|unlink|rmdir))\s*\("
+                          r"|\.unlink\(|\bfs\.(?:promises\.)?rm\(")
+TEMP_VAR = re.compile(r"(?:^|[\s;&|(])(\w+)=(\"?(?:/private)?/tmp/[^\s;&|\"$]*\"?|\"?\$\(mktemp[^)]*\)\"?)")
+# Отказ с причиной: об удалении ли он, видно по ней.
+WITH_REASON = re.compile(r"Permission for this (?:command|action) was denied")
+ABOUT_DELETE = re.compile(r"delet|remov|destr|irrevers|wip|удал|стира", re.I)
+INTERPRETER = re.compile(r"^(?:python[\d.]*|node|perl|ruby)$")
+# Удаляющая часть команды: от неё до конца простой команды. Нужна, где разбор не удался или команду прервали.
+DELETE_PART = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:rm|unlink|rmdir)\s[^;&|\n]*|\bfind\s[^;&|\n]*(?:-delete|\brm)\b[^;&|\n]*"
+                         r"|\bgit\s[^;&|\n]*(?:\bclean|worktree\s+remove)\b[^;&|\n]*")
+# Так страж отвечает на удаление файлов — и на другое: историю git, скрипт или heredoc с похожим словом внутри. Отказа удалить
+# ветку здесь нет: rm в той же команде страж проверяет раньше.
+REFUSED = re.compile(r"Удаление не своего|удаляет файлы|стирает незакоммиченное")
+CODE_HEREDOC = re.compile(r"(?:python[\d.]*|node|perl|ruby)\b[^\n;|]*<<")
+LITERAL = re.compile(r"\"{3}.*?\"{3}|'{3}.*?'{3}|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'", re.S)
+
+
+def answer(b):
+    """Текст ответа инструмента."""
+    c = b.get("content")
+    if isinstance(c, list):
+        c = "".join(x.get("text") or "" for x in c if isinstance(x, dict))
+    return c if isinstance(c, str) else ""
+
+
+def not_run(b):
+    """Кто не дал вызову выполниться: "human" — человек, "guard" — страж, "mode" — режим разрешений, "esc" — человек
+    остановил, "cut" — вызов прерван на ходу; эти два могли выполниться, "error" — прочая ошибка без кода выхода. Запускался — пусто."""
+    c = answer(b)
+    if not b.get("is_error") or (c.startswith("Exit code") and "Claude Code did not run this command" not in c[:300]):
+        return ""
+    if "stopped while running, not refused before it ran" in c:
+        return "cut"
+    for start, who in (("The user doesn't want to take this action right now", "esc"), ("The user doesn't want", "human"),
+                       ("[Request interrupted", "esc"), ("[Tool call interrupted", "cut"),
+                       ("PreToolUse", "guard"), ("Permission", "mode")):
+        if c.startswith(start):
+            return who
+    return "error"
+
+
+def deletes(cmd):
+    """Удаляет ли команда что-то кроме временных файлов. Слово в кавычках, как в сообщении коммита, не считается."""
+    for name, _ in TEMP_VAR.findall(cmd):
+        cmd = re.sub(r"\$(?:%s\b|\{%s\})" % (name, name), "/tmp/x", cmd)
+    try:
+        for words, _ in walk(strip_heredocs(cmd)):
+            while words[0] in KEYWORDS and len(words) > 1:  # do rm, then rm
+                words = words[1:]
+            prog, rest = os.path.basename(words[0]), words[1:]
+            if prog in ("rm", "unlink", "rmdir") and not all(w.startswith("-") or temp_path(w) for w in rest):
+                return True
+            if (prog == "find" and ("-delete" in rest or "rm" in rest)) or (prog == "xargs" and "rm" in rest):
+                return True
+            if prog == "git":
+                while rest and rest[0].startswith("-"):
+                    rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
+                # без --force git сам не удалит рабочую копию с правками
+                if rest[:1] == ["clean"] or (rest[:2] == ["worktree", "remove"] and {"-f", "--force", "-ff"} & set(rest)):
+                    return True
+            if INTERPRETER.match(prog) and CODE_DELETES.search(" ".join(rest)):
+                return True
+        # код в heredoc; то же слово в строке — это правка чужого текста, а не удаление
+        return bool(CODE_HEREDOC.search(cmd) and CODE_DELETES.search(LITERAL.sub("", cmd)))
+    except No:
+        return bool(DELETE_PART.search(cmd))
+
+
+def refusal(why, said, cmd):
+    """Отказали ли именно в удалении файлов: его видно в самой команде, и отказ не о другом."""
+    about = {"guard": bool(REFUSED.search(said)), "mode": not WITH_REASON.match(said) or bool(ABOUT_DELETE.search(said)),
+             "human": True, "esc": True}
+    return about.get(why, False) and deletes(cmd)
+
+
 def session_text(data):
-    """Тексты прежних вызовов инструментов этой сессии, без текущего."""
-    tr, cur = data.get("transcript_path") or "", data.get("tool_use_id")
-    cmd = (data.get("tool_input") or {}).get("command") or ""
-    out = []
-    with open(tr, "rb") as fh:
+    """(тексты прежних вызовов этой сессии, тексты удалений, в которых отказал человек, был ли отказ в удалении).
+    Не в счёт текущий вызов, незапущенные команды и удаления, которые ещё без ответа или прерваны. После первого отказа в
+    удалении упоминаний нет совсем: иначе хватило бы посмотреть на файл и повторить. Записанное после отказа докажет
+    session_writes. Какой именно путь отклонён, не разбираем."""
+    cur, calls, refused, answered = data.get("tool_use_id"), {}, {}, set()
+    with open(data.get("transcript_path") or "", "rb") as fh:
         for line in fh:
-            if b'"tool_use"' not in line:
+            if b'"tool_result"' in line:
+                answered.update(x.decode() for x in re.findall(rb'"tool_use_id":\s*"([^"]+)"', line))
+            if b'"tool_use"' not in line and not re.search(rb'"is_error":\s*true', line):
                 continue
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
             for b in (d.get("message") or {}).get("content") or []:
-                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") != cur:
-                    out.append(json.dumps(b.get("input"), ensure_ascii=False))
-    if not cur and out and cmd and json.dumps({"command": cmd}, ensure_ascii=False)[1:-1] in out[-1]:
-        out.pop()  # id нет во входе: последний вызов и есть текущий
-    return "\n".join(out).replace("\\/", "/")
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use" and b.get("id") != cur:
+                    calls.setdefault(b.get("id"), (b.get("name"), b.get("input") or {}))
+                elif b.get("type") == "tool_result" and not_run(b):
+                    refused[b.get("tool_use_id")] = (not_run(b), answer(b)[:600])
+    out, human, strict = [], [], False
+    for i, (tool, inp) in calls.items():
+        why, said = refused.get(i, ("", "")) if i in answered else ("cut", "")
+        cmd = str(inp.get("command") or "") if tool == "Bash" else ""
+        if cmd and refusal(why, said, cmd):
+            strict = True
+            if why in ("human", "esc"):
+                human.append(cmd)
+        elif not strict and (why in ("", "cut", "esc") or (why == "error" and not cmd)):
+            if cmd and why:  # прерванная или ещё идущая: что она удаляет, своим не считаем
+                inp = {"command": "" if deletes(cmd) and CODE_DELETES.search(cmd) else DELETE_PART.sub(" ", cmd)}
+            out.append(json.dumps(inp, ensure_ascii=False))
+    return "\n".join(out).replace("\\/", "/"), "\n".join(human), strict
 
 
 def variants(p):
@@ -230,6 +324,12 @@ def variants(p):
     return ["~/" + rest, "$HOME/" + rest, "${HOME}/" + rest, f"/Users/{user}/" + rest, f"/home/{user}/" + rest]
 
 
+def named(p, text):
+    """Встречается ли путь в тексте целиком, а не как начало другого имени."""
+    return any(mm.end() == len(text) or not (text[mm.end()].isalnum() or text[mm.end()] in "_-.")
+               for v in variants(p) for mm in re.finditer(re.escape(v), text))
+
+
 def mentioned(p, text):
     """Путь или его папка встречались в прежних командах сессии. Папка — не мельче трёх уровней: ~/projects/_misc/x,
     /home/<я>/projects/_misc/x, /etc/restic/sub; ~/projects и /etc/restic не годятся."""
@@ -241,14 +341,7 @@ def mentioned(p, text):
     cands = [p]
     for k in range(len(comps) - 1, 2, -1):
         cands.append(head + "/" + "/".join(comps[:k]))
-    hits = []
-    for c in cands:
-        for v in variants(c):
-            if any(mm.end() == len(text) or not (text[mm.end()].isalnum() or text[mm.end()] in "_-.")
-                   for mm in re.finditer(re.escape(v), text)):
-                hits.append(c)
-                break
-    return hits  # сам путь или папки, которые сессия называла; папка в счёт, только если создана в сессии
+    return [c for c in cands if named(c, text)]  # сам путь или папки, которые сессия называла; папка в счёт, только если создана в сессии
 
 
 # --- Что сессия записала сама: разбор прежних команд Bash, а не поиск слов в тексте ---
@@ -401,7 +494,8 @@ def copy_targets(words, bool_flags, value_flags=()):
 
 
 def writes(text, where, cwd, sure, out, src):
-    """Дописывает в out (где, путь) для файлов, которые пишет команда. where — (сервер, пользователь).
+    """Дописывает в out (где, путь, полный ли он в команде) для файлов, которые пишет команда. where — (сервер, пользователь).
+    Неполный путь считается, только если команда точно выполнилась; полный — всегда: время создания сверит wrote.
     Считаются `>`, tee, cp и scp, только файлы: время папки ничего не говорит о том, что в ней. Есть в команде mv, rsync,
     sed -i и подобные (REPLACES) — не считается ничего: они могут заменить старый файл новым, и время его создания тоже
     попадёт в окно команды. В src — что команда копировала: такая копия могла вернуться на место с прежними данными."""
@@ -411,10 +505,10 @@ def writes(text, where, cwd, sure, out, src):
     remote = bool(where[0])
     lead = True  # до команды в её цепочке && были только cd: не удался cd — нет папки, нет и файла в ней
 
-    def add(w, p, base):
-        full = place(p, base, bool(w[0]))
-        if full:
-            out.add((w, full))
+    def add(w, p, base, certain, named=True):  # named — в команде сам файл, а не только его папка
+        full, whole = place(p, base, bool(w[0])), named and p.startswith(("/", "~/"))
+        if full and (certain or whole):
+            out.add((w, full, whole))
 
     moved = False
     for n, (op, words, outs) in enumerate(cmds):
@@ -426,9 +520,8 @@ def writes(text, where, cwd, sure, out, src):
         prog = os.path.basename(words[0]) if words else ""
         if sudo and prog in ("cd", "ssh", "scp"):
             raise No("sudo меняет папку или вход")
-        if done or (sure and lead):
-            for p in outs:
-                add(where, p, cwd)
+        for p in outs:
+            add(where, p, cwd, done or (sure and lead))
         if prog == "cd":
             arg = words[1] if len(words) == 2 else ("~" if len(words) == 1 else None)
             after = cmds[n + 1][0] if n + 1 < len(cmds) else ";"
@@ -458,11 +551,9 @@ def writes(text, where, cwd, sure, out, src):
             if len(words) != 3 or words[1] != "-c" or sudo:
                 raise No("неясно, что выполнила оболочка")  # bash -s <<EOF, bash x.sh
             writes(words[2], where, cwd, done, out, src)
-        if not done:
-            continue
         if prog == "tee" and not any(w.startswith("-") for w in words):
             for p in words[1:]:
-                add(where, p, cwd)
+                add(where, p, cwd, done)
         elif prog in ("cp", "gcp", "scp"):
             got = got or copy_targets(words, "qpCBv", ("-o",))
             if not got or (prog == "scp" and remote):
@@ -473,11 +564,11 @@ def writes(text, where, cwd, sure, out, src):
             if m:
                 to, base, dst = (m.group(2), m.group(1)), "~", m.group(3) or "~"
             if len(srcs) == 1 and not dst.endswith("/"):
-                add(to, dst, base)  # назначение — сам файл; если это папка, правило не сработает
+                add(to, dst, base, done)  # назначение — сам файл; если это папка, правило не сработает
             for s in srcs:
                 name = os.path.basename(s.split(":", 1)[-1] if prog == "scp" else s)
                 if name:
-                    add(to, dst.rstrip("/") + "/" + name, base)
+                    add(to, dst.rstrip("/") + "/" + name, base, done, named=False)
 
 
 def copied(key, src):
@@ -498,15 +589,29 @@ def stamp(line):
         return None
 
 
+EDITS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+def same_file(a, b):
+    """Один ли это локальный файл, как бы ни был записан путь: через ссылку, `..`, в другом регистре."""
+    a, b = os.path.expanduser(a), os.path.expanduser(b)
+    try:
+        return os.path.samefile(a, b)
+    except (OSError, ValueError):
+        return os.path.normpath(a) == os.path.normpath(b)
+
+
 def session_writes(data, names):
-    """Что писали прежние команды Bash этой сессии и когда они шли: {(где, путь): [id]} и {id: (начало, конец)}. Команды с
-    ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена удаляемых файлов: остальные команды не разбираем."""
-    cur, began, spans, found, out, back = data.get("tool_use_id"), {}, {}, {}, {}, set()
+    """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь, полный ли): [id]}, {id: (начало, конец)} и
+    {id: путь} для Write, Edit и NotebookEdit: они трогают один известный файл, а своим его делает только Write.
+    Команды с ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена
+    удаляемых файлов: остальные команды не разбираем."""
+    cur, began, spans, found, out, back, single = data.get("tool_use_id"), {}, {}, {}, {}, set(), {}
     with open(data.get("transcript_path") or "", "rb") as fh:
         for raw in fh:
             if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
                 continue
-            use = b'"tool_use"' in raw and b'"Bash"' in raw
+            use = b'"tool_use"' in raw and any(f'"{t}"'.encode() in raw for t in ("Bash", *EDITS))
             if not use and not ((b'"tool_result"' in raw or b"<tool-use-id>" in raw) and any(c.encode() in raw for c in began)):
                 continue
             try:
@@ -522,7 +627,14 @@ def session_writes(data, names):
             for b in blocks if isinstance(blocks, list) else []:
                 if not isinstance(b, dict):
                     continue
-                if b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
+                if b.get("type") == "tool_use" and b.get("name") in EDITS and b.get("id"):
+                    inp = b.get("input") or {}
+                    path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+                    began[b["id"]], single[b["id"]] = at, path
+                    path = place(path, None, False)
+                    if b["name"] == "Write" and path and os.path.basename(path) in names:
+                        found[b["id"]] = {((None, None), path, True)}
+                elif b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
                     began[b["id"]] = at
                     inp = b.get("input") or {}
                     if inp.get("run_in_background"):
@@ -533,7 +645,7 @@ def session_writes(data, names):
                     try:
                         paths, src = set(), set()
                         writes(strip_heredocs(cmd), (None, None), None, True, paths, src)
-                        found[b["id"]] = {k for k in paths if not copied(k, src)}
+                        found[b["id"]] = {k for k in paths if not copied(k[:2], src)}
                     except No:
                         pass
                 elif b.get("type") == "tool_result" and b.get("tool_use_id") in began:
@@ -542,12 +654,15 @@ def session_writes(data, names):
                         back.add(i)
                         continue
                     spans[i] = (began.pop(i), at)
-                    if b.get("is_error") or not isinstance(res, dict) or any(res.get(k) for k in NOT_DONE):
+                    if i in single and b.get("is_error") and not_run(b) not in ("cut", "esc"):  # файл не тронут
+                        del spans[i]
+                    if b.get("is_error") or not isinstance(res, dict) or any(res.get(k) for k in NOT_DONE) \
+                            or res.get("type") == "update":  # Write поверх готового файла
                         continue
                     for key in found.get(i, ()):
                         out.setdefault(key, []).append(i)
     spans.update((i, (a, float("inf"))) for i, a in began.items())
-    return out, spans
+    return out, spans, single
 
 
 def git_clean(path):
@@ -677,22 +792,37 @@ def judge(data):
         raise No("не каждый rm в команде разобран")
     if groups:
         start = session_start(data)
-        text = session_text(data)
+        text, denied, strict = session_text(data)
+        for p in (p for paths in groups.values() for p, _ in paths):
+            if named(p.rstrip("/"), denied):
+                raise No(f"{p}: удалять его человек уже отказал")
         names = {os.path.basename(p.rstrip("/")) for paths in groups.values() for p, _ in paths}
         found = []
 
         def wrote(where, p, born, changed, home):
             if not found:  # разбор транскрипта — только если простого пути не нашлось
                 found.append(session_writes(data, names))
-            files, spans = found[0]
+            files, spans, single = found[0]
 
             def full(x):
                 return home + x[1:] if x.startswith("~") else x
 
-            running = {i for i, (a, z) in spans.items() if a - CLOCK <= born <= z + CLOCK}
-            return any(w == where and full(x) == full(p.rstrip("/")) and running <= set(ids)
-                       and any(i in running and changed <= spans[i][1] + CLOCK for i in ids)
-                       for (w, x), ids in files.items())
+            def same(key):
+                return key[0] == where and full(key[1]) == full(p.rstrip("/"))
+
+            # помеха — всё, что шло в это время и могло тронуть этот файл. Правки инструментами считаем только после отказа
+            # в удалении и только этого файла
+            running = {i for i, (a, z) in spans.items()
+                       if a - CLOCK <= born <= z + CLOCK
+                       and (i not in single or (strict and not where[0] and same_file(single[i], p)))}
+            ids = {i for key, v in files.items() if same(key) for i in v}
+            whole = {i for key, v in files.items() if same(key) and key[2] for i in v}
+
+            def fits(some):
+                return any(i in running and changed <= spans[i][1] + CLOCK for i in some)
+
+            # полный путь в команде — параллельная команда не помеха, мешает только правка этого же файла инструментом
+            return (running <= ids and fits(ids)) or ({i for i in running if i in single} <= ids and fits(whole))
 
         for (host, ssh, cont, sudo), paths in groups.items():
             if host or cont:
