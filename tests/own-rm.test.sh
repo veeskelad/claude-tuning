@@ -153,7 +153,7 @@ one() { # ждём, имя случая, команда, ответ на неё
 }
 one ask 'deletion cut off, then repeated' 'rm -f ~/work/new/unclean.txt' '[Request interrupted by user for tool use]'
 one ask 'git clean refused' 'cd ~/work/new && git clean -fdx' 'PreToolUse:Bash hook error: Команда стирает незакоммиченное'
-one ask 'git worktree remove refused' 'cd ~/work/new && git worktree remove -f foreign && git branch -D foreign' 'PreToolUse:Bash hook error: Удаление ветки с силой'
+one allow 'worktree and branch cleanup refused because of the branch' 'cd ~/work/new && git worktree remove -f foreign && git branch -D foreign' 'PreToolUse:Bash hook error: Удаление ветки с силой'
 one ask 'the user refused rm in a chain' 'cd ~/work/new && rm -f unclean.txt' "The user doesn't want to proceed with this tool use."
 one ask 'refused by the permission mode' 'rm -f ~/work/new/unclean.txt' 'Permission to use Bash has been denied'
 # Отказ не в удалении прежнее правило не меняет.
@@ -185,6 +185,15 @@ one allow 'session closed during a command' 'yarn test; rm -f /tmp/log.txt' '[To
 one ask 'inline code that deletes' "python3 -c \"import shutil; shutil.rmtree('a')\"" 'PreToolUse:Bash hook error: Встроенный скрипт удаляет файлы'
 # Что удаляет скрипт, по команде не видно, а тревога стража бывает ложной.
 one allow 'a script was refused' 'python3 ~/work/new/clean.py' 'PreToolUse:Bash hook error: Скрипт clean.py удаляет файлы, и его нет в основной ветке'
+one allow 'a heredoc edit of a text with a deletion call' "python3 - <<'E'
+s = s.replace('''
+    os.remove(p)
+''', 'os.remove(q)')
+E" 'PreToolUse:Bash hook error: Скрипт test_sweep.py удаляет файлы, и его нет в основной ветке'
+one ask 'a heredoc that deletes' "python3 - <<'E'
+import os
+os.remove('a.txt')
+E" 'PreToolUse:Bash hook error: Встроенный скрипт удаляет файлы'
 one allow 'a heredoc edit taken for a deleting script' "python3 - <<'E'
 p = 'engine.test.ts'
 E" 'PreToolUse:Bash hook error: Скрипт engine.test.ts удаляет файлы, и его нет в основной ветке'

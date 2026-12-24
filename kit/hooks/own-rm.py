@@ -209,8 +209,11 @@ INTERPRETER = re.compile(r"^(?:python[\d.]*|node|perl|ruby)$")
 # Удаляющая часть команды: от неё до конца простой команды. Нужна, где разбор не удался или команду прервали.
 DELETE_PART = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:rm|unlink|rmdir)\s[^;&|\n]*|\bfind\s[^;&|\n]*(?:-delete|\brm)\b[^;&|\n]*"
                          r"|\bgit\s[^;&|\n]*(?:\bclean|worktree\s+remove)\b[^;&|\n]*")
-# Так страж отвечает на удаление файлов — и на другое: ветку, историю, скрипт или heredoc с похожим словом внутри.
-REFUSED = re.compile(r"Удаление не своего|удаляет файлы|Удаление ветки|стирает незакоммиченное")
+# Так страж отвечает на удаление файлов — и на другое: историю git, скрипт или heredoc с похожим словом внутри. Отказа удалить
+# ветку здесь нет: rm в той же команде страж проверяет раньше.
+REFUSED = re.compile(r"Удаление не своего|удаляет файлы|стирает незакоммиченное")
+CODE_HEREDOC = re.compile(r"(?:python[\d.]*|node|perl|ruby)\b[^\n;|]*<<")
+LITERAL = re.compile(r"\"{3}.*?\"{3}|'{3}.*?'{3}|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'", re.S)
 
 
 def answer(b):
@@ -256,9 +259,10 @@ def deletes(cmd):
                 # без --force git сам не удалит рабочую копию с правками
                 if rest[:1] == ["clean"] or (rest[:2] == ["worktree", "remove"] and {"-f", "--force", "-ff"} & set(rest)):
                     return True
-            if INTERPRETER.match(prog) and CODE_DELETES.search(" ".join(rest) if "<<" not in cmd else cmd):
+            if INTERPRETER.match(prog) and CODE_DELETES.search(" ".join(rest)):
                 return True
-        return False
+        # код в heredoc; то же слово в строке — это правка чужого текста, а не удаление
+        return bool(CODE_HEREDOC.search(cmd) and CODE_DELETES.search(LITERAL.sub("", cmd)))
     except No:
         return bool(DELETE_PART.search(cmd))
 
