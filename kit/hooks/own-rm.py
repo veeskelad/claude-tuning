@@ -10,6 +10,8 @@ stdin — JSON PreToolUse. stdout — `ok`, если каждый `rm` в ком
     машине — stat, на сервере — `stat -c %W` через ssh с теми же параметрами, что у команды (с sudo, если rm под
     sudo), в контейнере — через docker exec. `cp -p` время создания не сохраняет;
   * на этой машине ещё файл, который лежит в git без правок: его вернёт git checkout.
+Назвать путь можно и по частям: одна прежняя команда, которая пишет файлы (scp, cp, mv, `>`…), содержит папку и
+имя файла отдельно: `scp a.timer srv:.config/systemd/user/`, `cd ~/x/y && cat > a.txt`. Время создания проверяется так же.
 `rm` может стоять в цепочке, после `ssh <хост>`, `sudo`, `docker exec <контейнер>`, `bash -c`.
 Не своё и тогда вопрос, как раньше: маски, `..`, `$`, относительный путь, подстановки `$(…)` и `…`, heredoc,
 xargs и find, ссылки, мелкие пути (/etc, ~/projects), служебное (.ssh, .git, sudoers, netplan, данные баз),
@@ -246,6 +248,31 @@ def mentioned(p, text):
     return hits  # сам путь или папки, которые сессия называла; папка в счёт, только если создана в сессии
 
 
+WRITES = re.compile(r"(?<![\w./-])(?:scp|rsync|cp|mv|install|tee|touch|mkdir|tar|unzip|curl|wget)(?![\w.-])|>")
+NOT_WRITE = re.compile(r"\d?>&\d|&?\d?>>?\s*/dev/null")
+
+
+def delivered(p, text, where):
+    """Одна прежняя команда сессии писала файлы и назвала папку пути и имя файла по отдельности. where — хост или
+    контейнер, где лежит файл: он обязан быть в той же команде; None — эта машина."""
+    where = where.split("@")[-1] if where else None
+    d, name = os.path.split(p.rstrip("/"))
+    dirs = [re.escape(v) for v in variants(d)]
+    home = variants(d)[0][2:] if len(variants(d)) > 1 else ""
+    if where and home.count("/") >= 1:  # scp a srv:projects/x/ — путь от домашней папки на сервере
+        dirs.append(re.escape(f"{where}:{home}"))
+    dir_re = re.compile(r"(?<![\w.~/-])(?:[\w.@-]+:)?(?:" + "|".join(dirs) + r")/?(?![\w./-])")
+    name_re = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])")
+    where_re = re.compile(r"(?<![\w.-])" + re.escape(where) + r"(?![\w.-])") if where else None
+    for line in text.split("\n"):
+        if name not in line:
+            continue
+        line = NOT_WRITE.sub(" ", re.sub(r"\\[nt]", " ", line))
+        if WRITES.search(line) and name_re.search(line) and dir_re.search(line) and (not where_re or where_re.search(line)):
+            return True
+    return False
+
+
 def git_clean(path):
     d, n = os.path.dirname(path), os.path.basename(path)
     a = subprocess.run(["git", "-C", d, "ls-files", "--error-unmatch", "--", n], capture_output=True, timeout=5)
@@ -262,6 +289,8 @@ def check_local(paths, start, text):
         if os.path.islink(p):
             raise No(f"{p}: ссылка")
         hits = mentioned(p0, text) if birth_local(p) >= start else []
+        if birth_local(p) >= start and delivered(p0, text, None):
+            hits.append(p0.rstrip("/"))
         if p0.rstrip("/") in hits or any(birth_local(norm(h)) >= start for h in hits if os.path.isdir(norm(h))):
             continue
         if not rec and os.path.isfile(p) and git_clean(p):
@@ -271,6 +300,9 @@ def check_local(paths, start, text):
 
 def check_remote(ctx, paths, start, text):
     hits = {p: mentioned(p, text) for p, _ in paths}
+    for p in hits:
+        if delivered(p, text, ctx["host"] or ctx["container"]):
+            hits[p].append(p.rstrip("/"))
     extra = sorted({h for p, _ in paths if p.rstrip("/") not in hits[p] for h in hits[p]})
     allp = [p for p, _ in paths] + extra
     # `~` раскрывает внешняя оболочка, как у самого rm: под sudo $HOME другой.

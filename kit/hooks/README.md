@@ -76,7 +76,7 @@ secret-value.py exec  <file> <key> [VAR] -- <команда…>   значени
 - `python3 tests/leak-replay.py --home <каталог установки>` — классы утечек на фейковых значениях
 - `python3 kit/hooks/secret-mask.py --selftest`
 - `bash tests/adapters.test.sh`, `bash tests/run-script-guard.sh`
-- `bash tests/branch-guard.test.sh`, `bash tests/own-rm.test.sh`, `python3 tests/own-rm-remote.test.py`, `bash tests/script-launch.test.sh`, `bash tests/secret-guards.test.sh`, `python3 tests/service-postcheck.test.py`, `bash tests/output-guard.test.sh`, `python3 tests/compact-context.test.py`
+- `bash tests/branch-guard.test.sh`, `bash tests/own-rm.test.sh`, `python3 tests/own-rm-remote.test.py`, `python3 tests/own-rm-parts.test.py`, `bash tests/script-launch.test.sh`, `bash tests/secret-guards.test.sh`, `python3 tests/service-postcheck.test.py`, `bash tests/output-guard.test.sh`, `python3 tests/compact-context.test.py`
 - с направлениями: `python3 tests/guard-hard-rules.test.py`, `python3 tests/dippy-script.test.py`, `bash tests/autonomy.test.sh`
 
 Новый паттерн стража — сначала строка в таблице `tests/safety-guard.cases.tsv`, потом правка.
