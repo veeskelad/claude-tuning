@@ -73,7 +73,7 @@ def verdict(prev, cmd, births, home):
     path.isdir = lambda p: p in local and kinds[local[p]] == "directory"
     path.isfile = lambda p: p in local and kinds[local[p]] != "directory"
     real = m.os.stat
-    m.os.stat = lambda p, *a, **k: SimpleNamespace(st_ctime=births[local[p]][1]) if p in local else real(p, *a, **k)
+    m.os.stat = lambda p, *a, **k: SimpleNamespace(st_ctime=births[local[p]][1], st_dev=0, st_ino=local[p]) if p in local else real(p, *a, **k)
     try:
         m.judge({"tool_input": {"command": cmd}, "tool_use_id": "now", "transcript_path": f.name})
         return "ok"
@@ -272,13 +272,18 @@ check("ok", [NO, OVER], RM_O, {O: NEW}, "запись в папке из cd")
 check("ask", [NO, (*WR, {"type": "update"}), OVER], RM_O, {O: NEW}, "Write заменил файл, затем запись")
 check("ok", [NO, (*WR[:2], True), OVER], RM_O, {O: NEW}, "упавший Write файл не тронул")
 check("ok", [("Edit", {"file_path": f"{HOMEDIR}/work/case/out.txt"}, True), OVER], RM_O, {O: NEW}, "упавший Edit без отказов")
-for tool, key, path in (("Edit", "file_path", "work/x/../case/out.txt"), ("Edit", "file_path", "Work/case/out.txt"),
-                        ("Write", "file_path", "work/x/../case/out.txt"), ("NotebookEdit", "notebook_path", "work/case/out.txt")):
-    check("ask", [NO, (tool, {key: f"{HOMEDIR}/{path}"}, False, {"type": "update"}), OVER], RM_O, {O: NEW}, f"{tool} {path}, затем запись")
+for tool, key, path in (("Edit", "file_path", "work/x/../case/out.txt"), ("Write", "file_path", "work/x/../case/out.txt"),
+                        ("MultiEdit", "file_path", "work/case/out.txt"), ("NotebookEdit", "notebook_path", "work/case/out.txt")):
+    ALIAS = (tool, {key: f"{HOMEDIR}/{path}"}, False, {"type": "update"})
+    check("ask", [NO, ALIAS, OVER], RM_O, {O: NEW}, f"{tool} {path}, затем запись")
+    check("ok", [ALIAS, OVER], RM_O, {O: NEW}, f"то же без отказов: {tool} {path}")
+check("ok", [NO, ("Edit", {"file_path": "/tmp/a\0b"}, False), OVER], RM_O, {O: NEW}, "нулевой байт в чужом пути")
 with tempfile.TemporaryDirectory() as tmp:
     m.os.mkdir(f"{tmp}/real")
     m.os.symlink(f"{tmp}/real", f"{tmp}/link")
-    assert m.on_disk(f"{tmp}/link/a.txt") == m.on_disk(f"{tmp}/real/a.txt"), "путь через ссылку — тот же файл"
+    open(f"{tmp}/real/a.txt", "w").close()
+    assert m.same_file(f"{tmp}/link/a.txt", f"{tmp}/real/a.txt"), "путь через ссылку — тот же файл"
+    assert m.same_file(f"{tmp}/real/A.txt", f"{tmp}/real/a.txt") == m.os.path.exists(f"{tmp}/real/A.txt"), "регистр — как на этом диске"
 ED = ("Edit", {"file_path": f"{HOMEDIR}/work/case/out.txt", "old_string": "a", "new_string": "b"}, False)
 check("ask", [NO, ED, OVER], RM_O, {O: NEW}, "Edit заменил файл, затем запись")
 check("ask", [NO, ED], RM_O, {O: NEW}, "один Edit файл своим не делает")

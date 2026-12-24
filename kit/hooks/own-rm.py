@@ -226,8 +226,8 @@ def not_run(b):
 
 
 def session_text(data):
-    """(тексты прежних вызовов этой сессии, тексты удалений, в которых отказал человек). Не в счёт вызовы, которые не
-    запускались, и вызовы без ответа: текущий и соседние из того же сообщения. После первого отказа в удалении
+    """(тексты прежних вызовов этой сессии, тексты удалений, в которых отказал человек, был ли отказ в удалении).
+    Не в счёт вызовы, которые не запускались, и вызовы без ответа: текущий и соседние из того же сообщения. После первого отказа в удалении
     упоминаний нет совсем: иначе хватило бы посмотреть на файл и повторить. Записанное после отказа докажет session_writes.
     Какой именно путь отклонён, не разбираем."""
     cur, calls, refused, answered = data.get("tool_use_id"), {}, {}, set()
@@ -258,7 +258,8 @@ def session_text(data):
             denied.append((why, cmd))
         elif why in ("", "cut") and not denied:
             out.append(json.dumps(inp, ensure_ascii=False))
-    return "\n".join(out).replace("\\/", "/"), "\n".join(c for why, c in denied if why == "human" and DELETES.search(c))
+    return "\n".join(out).replace("\\/", "/"), "\n".join(c for why, c in denied if why == "human" and DELETES.search(c)), \
+        bool(denied)
 
 
 def variants(p):
@@ -540,14 +541,21 @@ def stamp(line):
         return None
 
 
-def on_disk(p):
-    """Настоящее место локального файла: без ссылок, `..` и разницы в регистре."""
-    return os.path.realpath(os.path.expanduser(p)).lower()
+EDITS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+def same_file(a, b):
+    """Один ли это локальный файл, как бы ни был записан путь: через ссылку, `..`, в другом регистре."""
+    a, b = os.path.expanduser(a), os.path.expanduser(b)
+    try:
+        return os.path.samefile(a, b)
+    except (OSError, ValueError):
+        return os.path.normpath(a) == os.path.normpath(b)
 
 
 def session_writes(data, names):
     """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь): [id]}, {id: (начало, конец)} и
-    {id: место на диске} для Write, Edit и NotebookEdit: они трогают один известный файл, а своим его делает только Write.
+    {id: путь} для Write, Edit и NotebookEdit: они трогают один известный файл, а своим его делает только Write.
     Команды с ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена
     удаляемых файлов: остальные команды не разбираем."""
     cur, began, spans, found, out, back, single = data.get("tool_use_id"), {}, {}, {}, {}, set(), {}
@@ -555,7 +563,7 @@ def session_writes(data, names):
         for raw in fh:
             if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
                 continue
-            use = b'"tool_use"' in raw and any(t in raw for t in (b'"Bash"', b'"Write"', b'"Edit"', b'"NotebookEdit"'))
+            use = b'"tool_use"' in raw and any(f'"{t}"'.encode() in raw for t in ("Bash", *EDITS))
             if not use and not ((b'"tool_result"' in raw or b"<tool-use-id>" in raw) and any(c.encode() in raw for c in began)):
                 continue
             try:
@@ -571,10 +579,10 @@ def session_writes(data, names):
             for b in blocks if isinstance(blocks, list) else []:
                 if not isinstance(b, dict):
                     continue
-                if b.get("type") == "tool_use" and b.get("name") in ("Write", "Edit", "NotebookEdit") and b.get("id"):
+                if b.get("type") == "tool_use" and b.get("name") in EDITS and b.get("id"):
                     inp = b.get("input") or {}
                     path = str(inp.get("file_path") or inp.get("notebook_path") or "")
-                    began[b["id"]], single[b["id"]] = at, on_disk(path)
+                    began[b["id"]], single[b["id"]] = at, path
                     path = place(path, None, False)
                     if b["name"] == "Write" and path and os.path.basename(path) in names:
                         found[b["id"]] = {((None, None), path)}
@@ -736,7 +744,7 @@ def judge(data):
         raise No("не каждый rm в команде разобран")
     if groups:
         start = session_start(data)
-        text, denied = session_text(data)
+        text, denied, strict = session_text(data)
         for p in (p for paths in groups.values() for p, _ in paths):
             if named(p.rstrip("/"), denied):
                 raise No(f"{p}: удалять его человек уже отказал")
@@ -754,10 +762,11 @@ def judge(data):
             def same(key):
                 return key[0] == where and full(key[1]) == full(p.rstrip("/"))
 
-            # помеха — всё, что шло в это время и могло тронуть этот файл; Write и Edit другого файла не могли
+            # помеха — всё, что шло в это время и могло тронуть этот файл. Правки инструментами считаем только после отказа
+            # в удалении и только этого файла
             running = {i for i, (a, z) in spans.items()
                        if a - CLOCK <= born <= z + CLOCK
-                       and (i not in single or (not where[0] and single[i] == on_disk(p)))}
+                       and (i not in single or (strict and not where[0] and same_file(single[i], p)))}
             return any(same((w, x)) and running <= set(ids)
                        and any(i in running and changed <= spans[i][1] + CLOCK for i in ids)
                        for (w, x), ids in files.items())
