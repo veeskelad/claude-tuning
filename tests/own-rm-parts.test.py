@@ -249,6 +249,13 @@ for name, c in (("фоновая", BG), ("ушла в фон сама", BT)):
 NO = At(("Bash", {"command": RM_O}, True), (START + 5, START + 6))
 check("ok", [NO, CP], RM_O, {O: NEW}, "записан после отказа")
 check("ok", [NO, "echo 1 > ~/work/case/out.txt"], RM_O, {O: NEW}, "записан после отказа по полному пути")
+HOMEDIR = os.path.expanduser("~")
+WR = ("Write", {"file_path": f"{HOMEDIR}/work/case/out.txt", "content": "x"}, False)
+check("ok", [NO, WR], RM_O, {O: NEW}, "записан Write после отказа")
+check("ask", [NO, (*WR, {"type": "update"})], RM_O, {O: NEW}, "Write заменил готовый файл")
+check("ask", [NO, WR], RM_O, {O: EARLY}, "Write поверх готового файла")
+check("ask", [NO, WR], f"ssh srv rm -f {HOMEDIR}/work/case/out.txt", {f"{HOMEDIR}/work/case/out.txt": NEW}, "Write здесь, удаляют на сервере")
+check("ask", [NO, ("Write", {"file_path": f"{HOMEDIR}/work/case/my.md", "content": "out.txt"}, False)], RM_O, {O: NEW}, "Write соседнего файла")
 check("ask", [NO, "ls -l ~/work/case/out.txt"], RM_O, {O: NEW}, "после отказа только посмотрели")
 
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")

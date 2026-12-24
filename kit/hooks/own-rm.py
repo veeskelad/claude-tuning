@@ -200,7 +200,7 @@ def session_start(data):
 
 # Команда или встроенный скрипт удаляет: те же формы, что DEL_RE в safety-guard.sh.
 DELETES = re.compile(r"(?<![\w-])(?:rm|unlink|rmdir|rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|Remove-Item)(?![\w-])"
-                     r"|\bos\.remove\b|\s-delete\b")
+                     r"|\bos\.remove\b|\s-delete\b|\bgit\b[^;&|\n]*\sclean\b")
 
 # Так страж отвечает на удаление, даже если в самой команде его не видно: `python3 clean.py`.
 REFUSED = re.compile(r"Удаление не своего|удаляет файлы")
@@ -215,26 +215,21 @@ def answer(b):
 
 
 def not_run(b):
-    """Ответ говорит, что вызов не запускался: отказал человек, страж или сам Claude Code. Прерванный мог и выполниться."""
+    """Команда не запускалась: "human" — отказал человек, "guard" — страж или сам Claude Code, "cut" — вызов прерван и мог
+    выполниться. Запускалась — пусто."""
     c = answer(b)
-    if not b.get("is_error") or c.startswith(("[Tool call interrupted", "[Request interrupted")):
-        return False
-    return not c.startswith("Exit code") or "Claude Code did not run this command" in c[:300]
-
-
-def made_dirs(cmd):
-    """Пути, которые назвал mkdir."""
-    try:
-        return [w for words, _ in walk(cmd) if os.path.basename(words[0]) == "mkdir" for w in words[1:]]
-    except No:
-        return []
+    if not b.get("is_error") or (c.startswith("Exit code") and "Claude Code did not run this command" not in c[:300]):
+        return ""
+    if c.startswith(("[Tool call interrupted", "[Request interrupted")):
+        return "cut"
+    return "human" if c.startswith("The user doesn't want") else "guard"
 
 
 def session_text(data):
     """(тексты прежних вызовов этой сессии, тексты удалений, в которых отказал человек). Не в счёт вызовы, которые не
     запускались, и вызовы без ответа: текущий и соседние из того же сообщения. После первого отказа в удалении
-    упоминанием считаются только Write и mkdir: иначе хватило бы посмотреть на файл и повторить. Файл, записанный командой
-    после отказа, докажет session_writes. Какой именно путь отклонён, не разбираем."""
+    упоминаний нет совсем: иначе хватило бы посмотреть на файл и повторить. Записанное после отказа докажет session_writes.
+    Какой именно путь отклонён, не разбираем."""
     cur, calls, refused, answered = data.get("tool_use_id"), {}, {}, set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for line in fh:
@@ -252,22 +247,18 @@ def session_text(data):
                 if b.get("type") == "tool_use" and b.get("id") != cur:
                     calls.setdefault(b.get("id"), (b.get("name"), b.get("input") or {}))
                 elif b.get("type") == "tool_result" and not_run(b):
-                    refused[b.get("tool_use_id")] = answer(b)[:600]
-    out, denied, strict = [], [], False
+                    refused[b.get("tool_use_id")] = (not_run(b), answer(b)[:600])
+    out, denied = [], []
     for i, (tool, inp) in calls.items():
-        cmd = str(inp.get("command") or "")
         if i not in answered:
             continue
-        if i in refused:
-            if DELETES.search(cmd) or REFUSED.search(refused[i]):
-                strict = True
-                if refused[i].startswith("The user doesn't want"):
-                    denied.append(cmd)
-            continue
-        if strict:
-            inp = {"path": inp.get("file_path")} if tool == "Write" else {"path": made_dirs(cmd)} if tool == "Bash" else {}
-        out.append(json.dumps(inp, ensure_ascii=False))
-    return "\n".join(out).replace("\\/", "/"), "\n".join(denied)
+        why, said = refused.get(i, ("", ""))
+        cmd = str(inp.get("command") or "") if tool == "Bash" else ""
+        if why and cmd and (why == "human" or DELETES.search(cmd) or REFUSED.search(said)):
+            denied.append((why, cmd))
+        elif why in ("", "cut") and not denied:
+            out.append(json.dumps(inp, ensure_ascii=False))
+    return "\n".join(out).replace("\\/", "/"), "\n".join(c for why, c in denied if why == "human" and DELETES.search(c))
 
 
 def variants(p):
@@ -550,14 +541,14 @@ def stamp(line):
 
 
 def session_writes(data, names):
-    """Что писали прежние команды Bash этой сессии и когда они шли: {(где, путь): [id]} и {id: (начало, конец)}. Команды с
+    """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь): [id]} и {id: (начало, конец)}. Команды с
     ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена удаляемых файлов: остальные команды не разбираем."""
     cur, began, spans, found, out, back = data.get("tool_use_id"), {}, {}, {}, {}, set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for raw in fh:
             if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
                 continue
-            use = b'"tool_use"' in raw and b'"Bash"' in raw
+            use = b'"tool_use"' in raw and (b'"Bash"' in raw or b'"Write"' in raw)
             if not use and not ((b'"tool_result"' in raw or b"<tool-use-id>" in raw) and any(c.encode() in raw for c in began)):
                 continue
             try:
@@ -573,7 +564,11 @@ def session_writes(data, names):
             for b in blocks if isinstance(blocks, list) else []:
                 if not isinstance(b, dict):
                     continue
-                if b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
+                if b.get("type") == "tool_use" and b.get("name") == "Write" and b.get("id"):
+                    path = place(str((b.get("input") or {}).get("file_path") or ""), None, False)
+                    if path and os.path.basename(path) in names:
+                        began[b["id"]], found[b["id"]] = at, {((None, None), path)}
+                elif b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
                     began[b["id"]] = at
                     inp = b.get("input") or {}
                     if inp.get("run_in_background"):
@@ -593,7 +588,8 @@ def session_writes(data, names):
                         back.add(i)
                         continue
                     spans[i] = (began.pop(i), at)
-                    if b.get("is_error") or not isinstance(res, dict) or any(res.get(k) for k in NOT_DONE):
+                    if b.get("is_error") or not isinstance(res, dict) or any(res.get(k) for k in NOT_DONE) \
+                            or res.get("type") == "update":  # Write поверх готового файла
                         continue
                     for key in found.get(i, ()):
                         out.setdefault(key, []).append(i)

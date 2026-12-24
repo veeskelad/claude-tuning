@@ -139,16 +139,32 @@ check ask 'rm -f "$HOME/work/new/a b.txt"' 'name with a space'
 check ask 'rm -f ~/work/new/home.txt' 'refused with quotes inside the path'
 check ask 'rm -f ~/work/new/var.txt' 'refused through a variable'
 check ask 'rm -f ~/work/new/told.txt' 'named only in a message and in a text of another file'
-check allow 'rm -f ~/work/new/wrote.txt' 'written by the Write tool after a refusal'
+check ask 'rm -f ~/work/new/wrote.txt' 'named by Write after a refusal: time decides, see own-rm-parts'
 check allow 'rm -f ~/work/new/mine.txt' 'own file, the user said no in another folder'
 check allow 'rm -f ~/work/new/read.txt' 'own file that a refused command only read'
-check allow 'rm -rf ~/work/new/after' 'folder made after a refusal'
+check ask 'rm -rf ~/work/new/after' 'folder named after a refusal'
 check allow 'rm -f ~/work/new/broken.txt' 'written by a call that was interrupted'
 # Скрипт, который удаляет: в команде слов удаления нет, отказ виден только по ответу стража.
 : >"$TR"
 said s1 'python3 ~/work/new/clean.py' 'PreToolUse:Bash hook error: Скрипт clean.py удаляет файлы, и его нет в основной ветке'
 said s2 'ls -l ~/work/new/unclean.txt' ok
 check ask 'rm -f ~/work/new/unclean.txt' 'a script that deletes was refused, then the file was looked at'
+# Каждый случай — со своим журналом: что включает строгий режим, а что нет.
+one() { # ждём, имя случая, команда, ответ на неё
+  : >"$TR"
+  said o1 "$3" "$4"
+  said o2 'ls -l ~/work/new/unclean.txt' ok
+  check "$1" 'rm -f ~/work/new/unclean.txt' "$2"
+}
+one ask 'deletion cut off, then repeated' 'rm -f ~/work/new/unclean.txt' '[Request interrupted by user for tool use]'
+one ask 'the user refused a script' 'python3 ~/work/new/clean.py' "The user doesn't want to proceed with this tool use."
+one ask 'git clean refused' 'cd ~/work/new && git clean -fdx' 'PreToolUse:Bash hook error: Команда стирает незакоммиченное'
+one allow 'refusal of another kind' 'cat ~/.ssh/key' 'PreToolUse:Bash hook error: Не показываю приватный ключ'
+: >"$TR"
+jq -cn '{message:{content:[{type:"tool_use",id:"e1",name:"Edit",input:{file_path:"~/x"}}]}}' >>"$TR"
+jq -cn '{message:{content:[{type:"tool_result",tool_use_id:"e1",is_error:true,content:"String to replace not found: удаляет файлы"}]}}' >>"$TR"
+said e2 'python3 gen.py --out ~/work/new/unclean.txt' ok
+check allow 'rm -f ~/work/new/unclean.txt' 'a failed Edit is not a refusal'
 ln -s "$H/work/old/notes.txt" "$H/work/new/link"
 check ask 'rm -f ~/work/new/link' 'symlink'
 
