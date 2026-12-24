@@ -260,6 +260,8 @@ KEYWORDS = {"for", "if", "while", "until", "case", "select", "function", "do", "
 UNSURE = {"exit", "return", "exec", "kill", "eval", "source", ".", "pushd", "popd", "export", "alias", "trap", "set"}
 # Рядом с такой программой `>` или cp ничего не доказывают: она могла заменить старый файл новым.
 REPLACES = re.compile(r"(?<![\w.-])(?:mv|rsync|tar|unzip|git|install|perl|ln|rm|patch|yq|g?sed(?=[^\n]*\s(?:-\w*i|--in-place)))(?![\w./-])")
+# mv и ln приносят на имя другой файл вместе с его временем создания: после отката из копии там снова прежние данные.
+MOVES = re.compile(r"(?<![\w.-])(?:mv|ln)(?![\w./-])")
 # Поля ответа Bash: ушла в фон, прервана, код 1 у grep или diff, скрытый сбой.
 NOT_DONE = ("backgroundTaskId", "interrupted", "returnCodeInterpretation", "exitMeaning", "hiddenRunFailure")
 NEUTRAL_SSH_O = re.compile(r"^(BatchMode|ConnectTimeout|ServerAliveInterval|LogLevel)=", re.I)
@@ -479,8 +481,9 @@ def stamp(line):
 
 def session_writes(data, names):
     """{(где, путь): [(начало, конец)]} — что писали прежние команды Bash этой сессии и когда они шли. Команды с
-    ошибкой в ответе и фоновые не в счёт. names — имена удаляемых файлов: остальные команды не разбираем."""
-    cur, calls, out = data.get("tool_use_id"), {}, {}
+    ошибкой в ответе и фоновые не в счёт, как и файлы, чьё имя сессия называла рядом с mv. names — имена удаляемых файлов:
+    остальные команды не разбираем."""
+    cur, calls, out, moved = data.get("tool_use_id"), {}, {}, set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for raw in fh:
             if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
@@ -499,9 +502,16 @@ def session_writes(data, names):
                 if not isinstance(b, dict):
                     continue
                 inp = b.get("input") or {}
-                if b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur \
-                        and not inp.get("run_in_background"):
-                    calls[b["id"]] = (at, inp.get("command") or "")
+                if b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
+                    cmd = inp.get("command") or ""
+                    try:
+                        text = strip_heredocs(cmd)
+                    except No:
+                        text = cmd
+                    if MOVES.search(text):
+                        moved |= {n for n in names if n in text}
+                    if not inp.get("run_in_background"):
+                        calls[b["id"]] = (at, cmd)
                 elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                     began, cmd = calls.pop(b["tool_use_id"])
                     res = line.get("toolUseResult")
@@ -514,7 +524,7 @@ def session_writes(data, names):
                         continue
                     for key in found:
                         out.setdefault(key, []).append((began, at))
-    return out
+    return {k: v for k, v in out.items() if os.path.basename(k[1]) not in moved}
 
 
 def git_clean(path):

@@ -195,5 +195,13 @@ check("ask", "scp a.txt srv:app/x/", "ssh srv \"sudo bash -c 'rm -f ~/app/x/a.tx
 check("ok", "scp a.txt srv:/srv/app/data/", f"ssh srv \"sudo bash -c 'rm -f {D}'\"", {D: NEW}, "полный путь под sudo bash -c")
 check("ask", "scp a.txt srv:/srv/app/data/", f"sudo ssh srv rm -f {D}", {D: NEW}, "sudo ssh: вход по настройкам root")
 
+# откат из копии: mv сохраняет время создания копии, а внутри файла — прежнее содержимое
+BAK = "cd ~/work/case && cp out.txt out.txt.bak && cp /srv/x/new out.txt"
+check("ok", BAK, RM_O + ".bak", {O + ".bak": NEW}, "своя копия удаляется")
+check("ask", [BAK, "cd ~/work/case && mv out.txt.bak out.txt"], RM_O, {O: NEW}, "вернули прежний файл из копии")
+check("ask", [BAK, ("Bash", {"command": "cd ~/work/case && mv out.txt.bak out.txt; false"}, True)], RM_O, {O: NEW}, "то же, команда с ошибкой")
+check("ok", [CP, "cat > /tmp/n <<'EOF'\nmv out.txt куда-то\nEOF"], RM_O, {O: NEW}, "mv только в тексте")
+check("ok", [CP, RM_O], RM_O, {O: NEW}, "прежняя попытка удаления не мешает")
+
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)
