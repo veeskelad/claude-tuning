@@ -144,11 +144,6 @@ check allow 'rm -f ~/work/new/mine.txt' 'own file, the user said no in another f
 check allow 'rm -f ~/work/new/read.txt' 'own file that a refused command only read'
 check ask 'rm -rf ~/work/new/after' 'folder named after a refusal'
 check allow 'rm -f ~/work/new/broken.txt' 'written by a call that was interrupted'
-# Скрипт, который удаляет: в команде слов удаления нет, отказ виден только по ответу стража.
-: >"$TR"
-said s1 'python3 ~/work/new/clean.py' 'PreToolUse:Bash hook error: Скрипт clean.py удаляет файлы, и его нет в основной ветке'
-said s2 'ls -l ~/work/new/unclean.txt' ok
-check ask 'rm -f ~/work/new/unclean.txt' 'a script that deletes was refused, then the file was looked at'
 # Каждый случай — со своим журналом: что включает строгий режим, а что нет.
 one() { # ждём, имя случая, команда, ответ на неё
   : >"$TR"
@@ -187,6 +182,17 @@ one allow 'another refusal, temp file in the chain' 'cat ~/.ssh/key; rm -f /tmp/
 one allow 'old bash, temp file in the chain' 'git commit -m x; rm -f /tmp/log.txt' 'Exit code 126
 Claude Code did not run this command: this shell (bash 3.2.57) is too old'
 one allow 'session closed during a command' 'yarn test; rm -f /tmp/log.txt' '[Tool call interrupted: the session ended before'
+one ask 'inline code that deletes' "python3 -c \"import shutil; shutil.rmtree('a')\"" 'PreToolUse:Bash hook error: Встроенный скрипт удаляет файлы'
+# Что удаляет скрипт, по команде не видно, а тревога стража бывает ложной.
+one allow 'a script was refused' 'python3 ~/work/new/clean.py' 'PreToolUse:Bash hook error: Скрипт clean.py удаляет файлы, и его нет в основной ветке'
+one allow 'a heredoc edit taken for a deleting script' "python3 - <<'E'
+p = 'engine.test.ts'
+E" 'PreToolUse:Bash hook error: Скрипт engine.test.ts удаляет файлы, и его нет в основной ветке'
+one allow 'worktree cleanup refused because of the branch' 'cd ~/work; git worktree remove ../wt/head && git branch -D head 2>&1 | tail -1' 'PreToolUse:Bash hook error: Удаление ветки с силой'
+one allow "rm in a heredoc next to a harmless command" "cat > ~/notes.md <<'E'
+уборка: rm -rf old
+E" "$G"
+one ask 'rm in a loop' 'cd ~/work/new; for f in unclean.txt b.txt; do rm -f $f; done' "$G"
 one allow 'branch deletion refused' 'git branch -D old' 'PreToolUse:Bash hook error: Удаление ветки с силой'
 one allow 'refusal of another kind' 'cat ~/.ssh/key' 'PreToolUse:Bash hook error: Не показываю приватный ключ'
 : >"$TR"

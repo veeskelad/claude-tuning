@@ -209,10 +209,8 @@ INTERPRETER = re.compile(r"^(?:python[\d.]*|node|perl|ruby)$")
 # Удаляющая часть команды: от неё до конца простой команды. Нужна, где разбор не удался или команду прервали.
 DELETE_PART = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:rm|unlink|rmdir)\s[^;&|\n]*|\bfind\s[^;&|\n]*(?:-delete|\brm)\b[^;&|\n]*"
                          r"|\bgit\s[^;&|\n]*(?:\bclean|worktree\s+remove)\b[^;&|\n]*")
-# Так страж отвечает на удаление, даже если в самой команде его не видно: `python3 clean.py`.
-REFUSED = re.compile(r"Удаление не своего|удаляет файлы")
-# А так — и на другое: ветку или историю. Отказом в удалении файлов это считаем, если команда их удаляет.
-REFUSED_GIT = re.compile(r"Удаление ветки|стирает незакоммиченное")
+# Так страж отвечает на удаление файлов — и на другое: ветку, историю, скрипт или heredoc с похожим словом внутри.
+REFUSED = re.compile(r"Удаление не своего|удаляет файлы|Удаление ветки|стирает незакоммиченное")
 
 
 def answer(b):
@@ -245,6 +243,8 @@ def deletes(cmd):
         cmd = re.sub(r"\$(?:%s\b|\{%s\})" % (name, name), "/tmp/x", cmd)
     try:
         for words, _ in walk(strip_heredocs(cmd)):
+            while words[0] in KEYWORDS and len(words) > 1:  # do rm, then rm
+                words = words[1:]
             prog, rest = os.path.basename(words[0]), words[1:]
             if prog in ("rm", "unlink", "rmdir") and not all(w.startswith("-") or temp_path(w) for w in rest):
                 return True
@@ -253,7 +253,8 @@ def deletes(cmd):
             if prog == "git":
                 while rest and rest[0].startswith("-"):
                     rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
-                if rest[:1] == ["clean"] or rest[:2] == ["worktree", "remove"]:
+                # без --force git сам не удалит рабочую копию с правками
+                if rest[:1] == ["clean"] or (rest[:2] == ["worktree", "remove"] and {"-f", "--force", "-ff"} & set(rest)):
                     return True
             if INTERPRETER.match(prog) and CODE_DELETES.search(" ".join(rest) if "<<" not in cmd else cmd):
                 return True
@@ -263,12 +264,10 @@ def deletes(cmd):
 
 
 def refusal(why, said, cmd):
-    """Отказали ли именно в удалении файлов. Обрыв сессии, «нет» на push или отказ показать ключ — не об этом."""
-    if why == "guard":
-        return bool(REFUSED.search(said) or (REFUSED_GIT.search(said) and deletes(cmd)))
-    if why == "mode":
-        return bool(REFUSED.search(said)) or (deletes(cmd) and bool(not WITH_REASON.match(said) or ABOUT_DELETE.search(said)))
-    return why in ("human", "esc") and deletes(cmd)
+    """Отказали ли именно в удалении файлов: его видно в самой команде, и отказ не о другом."""
+    about = {"guard": bool(REFUSED.search(said)), "mode": not WITH_REASON.match(said) or bool(ABOUT_DELETE.search(said)),
+             "human": True, "esc": True}
+    return about.get(why, False) and deletes(cmd)
 
 
 def session_text(data):
