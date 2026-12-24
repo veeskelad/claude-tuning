@@ -160,12 +160,28 @@ one ask 'deletion cut off, then repeated' 'rm -f ~/work/new/unclean.txt' '[Reque
 one ask 'the user refused a script' 'python3 ~/work/new/clean.py' "The user doesn't want to proceed with this tool use."
 one ask 'git clean refused' 'cd ~/work/new && git clean -fdx' 'PreToolUse:Bash hook error: Команда стирает незакоммиченное'
 one ask 'git worktree remove refused' 'cd ~/work/new && git worktree remove -f foreign && git branch -D foreign' 'PreToolUse:Bash hook error: Удаление ветки с силой'
+one ask 'the user refused rm in a chain' 'cd ~/work/new && rm -f unclean.txt' "The user doesn't want to proceed with this tool use."
+one ask 'refused by the permission mode' 'rm -f ~/work/new/unclean.txt' 'Permission to use Bash has been denied'
+# Отказ не в удалении прежнее правило не меняет.
+one allow 'the user refused a push' 'git push origin main' "The user doesn't want to proceed with this tool use."
+one allow 'commit message with the word clean' "git commit -m 'chore: clean up, rm old imports'" 'PreToolUse:Bash hook error: Подпись в коммите'
+one allow 'another refusal, temp file in the chain' 'cat ~/.ssh/key; rm -f /tmp/log.txt' 'PreToolUse:Bash hook error: Не показываю приватный ключ'
+one allow 'old bash, temp file in the chain' 'git commit -m x; rm -f /tmp/log.txt' 'Exit code 126
+Claude Code did not run this command: this shell (bash 3.2.57) is too old'
+one allow 'session closed during a command' 'yarn test; rm -f /tmp/log.txt' '[Tool call interrupted: the session ended before'
+one allow 'branch deletion refused' 'git branch -D old' 'PreToolUse:Bash hook error: Удаление ветки с силой'
 one allow 'refusal of another kind' 'cat ~/.ssh/key' 'PreToolUse:Bash hook error: Не показываю приватный ключ'
 : >"$TR"
 jq -cn '{message:{content:[{type:"tool_use",id:"e1",name:"Edit",input:{file_path:"~/x"}}]}}' >>"$TR"
 jq -cn '{message:{content:[{type:"tool_result",tool_use_id:"e1",is_error:true,content:"String to replace not found: удаляет файлы"}]}}' >>"$TR"
 said e2 'python3 gen.py --out ~/work/new/unclean.txt' ok
 check allow 'rm -f ~/work/new/unclean.txt' 'a failed Edit is not a refusal'
+ask_agent() { jq -cn --arg i "$1" --arg t "$2" --argjson in "$3" '{message:{content:[{type:"tool_use",id:$i,name:$t,input:$in}]}}' >"$TR"; }
+ask_agent a1 Agent '{"prompt":"сделай ~/work/new/unclean.txt и потом убери"}'
+check allow 'rm -f ~/work/new/unclean.txt' 'a subagent still running'
+ask_agent a2 Read '{"file_path":"~/work/new/unclean.txt"}'
+jq -cn '{message:{content:[{type:"tool_result",tool_use_id:"a2",is_error:true,content:"File content (40000 tokens) exceeds maximum allowed tokens"}]}}' >>"$TR"
+check allow 'rm -f ~/work/new/unclean.txt' 'another tool failed after it ran'
 ln -s "$H/work/old/notes.txt" "$H/work/new/link"
 check ask 'rm -f ~/work/new/link' 'symlink'
 

@@ -39,7 +39,7 @@ class At(tuple):
 
 
 def verdict(prev, cmd, births, home):
-    """prev — прежние вызовы: команда Bash или (инструмент, вход, ошибка ли в ответе, поля ответа). births: путь -> время создания;
+    """prev — прежние вызовы: команда Bash или (инструмент, вход, ошибка в ответе или её текст, поля ответа). births: путь -> время создания;
     путь с `/` на конце — папка, нет пути — нет файла. home — домашняя папка на сервере."""
     kinds = {p.rstrip("/"): "directory" if p.endswith("/") else "regular file" for p in births}
     # значение — время создания или (создание, изменение); без второго файл не меняли
@@ -61,7 +61,7 @@ def verdict(prev, cmd, births, home):
         f.write(json.dumps({"timestamp": iso(ran[0]), "message": {"content": [
             {"type": "tool_use", "id": f"call{i}", "name": tool, "input": inp}]}}, ensure_ascii=False) + "\n")
         f.write(json.dumps({"timestamp": iso(ran[1]), "toolUseResult": dict({"stdout": ""}, **extra), "message": {"content": [
-            {"type": "tool_result", "tool_use_id": f"call{i}", "is_error": err, "content": ""}]}}) + "\n")
+            {"type": "tool_result", "tool_use_id": f"call{i}", "is_error": bool(err), "content": err if isinstance(err, str) else ""}]}}) + "\n")
         if len(ran) > 2:  # уведомление о конце фоновой команды
             f.write(json.dumps({"timestamp": iso(ran[2]), "message": {"content": f"<tool-use-id>call{i}</tool-use-id>"}}) + "\n")
     f.flush()
@@ -246,7 +246,7 @@ for name, c in (("фоновая", BG), ("ушла в фон сама", BT)):
     check("ok", [At(c, (START + 5, START + 6, START + 20)), CP], RM_O, {O: NEW}, f"{name}, кончилась раньше")
 
 # после отказа в удалении доказывает только запись
-NO = At(("Bash", {"command": RM_O}, True), (START + 5, START + 6))
+NO = At(("Bash", {"command": RM_O}, "PreToolUse:Bash hook error: Удаление не своего файла"), (START + 5, START + 6))
 check("ok", [NO, CP], RM_O, {O: NEW}, "записан после отказа")
 check("ok", [NO, "echo 1 > ~/work/case/out.txt"], RM_O, {O: NEW}, "записан после отказа по полному пути")
 HOMEDIR = os.path.expanduser("~")

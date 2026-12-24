@@ -202,8 +202,12 @@ def session_start(data):
 DELETES = re.compile(r"(?<![\w-])(?:rm|unlink|rmdir|rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|Remove-Item)(?![\w-])"
                      r"|\bos\.remove\b|\s-delete\b|\bgit\b[^;&|\n]*\s(?:clean|worktree\s+remove)\b")
 
+CODE_DELETES = re.compile(r"\b(?:rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|os\.(?:remove|unlink|rmdir))\b")
+RUNS_SCRIPT = re.compile(r"(?:^|[\s;&|/])(?:python[\d.]*|node|perl|ruby|bash|sh|zsh)\s[^;&|]*\.(?:py|m?js|ts|pl|rb|sh)\b|(?:^|[\s;&|])\.{1,2}/\S")
 # Так страж отвечает на удаление, даже если в самой команде его не видно: `python3 clean.py`.
 REFUSED = re.compile(r"Удаление не своего|удаляет файлы")
+# А так — и на другое: ветку или историю. Отказом в удалении файлов это считаем, если команда их удаляет.
+REFUSED_GIT = re.compile(r"Удаление ветки|стирает незакоммиченное")
 
 
 def answer(b):
@@ -215,21 +219,50 @@ def answer(b):
 
 
 def not_run(b):
-    """Команда не запускалась: "human" — отказал человек, "guard" — страж или сам Claude Code, "cut" — вызов прерван и мог
-    выполниться. Запускалась — пусто."""
+    """Кто не дал вызову выполниться: "human" — человек, "guard" — страж, "mode" — режим разрешений, "cut" — вызов прерван и
+    мог выполниться, "error" — прочая ошибка без кода выхода. Запускался — пусто."""
     c = answer(b)
     if not b.get("is_error") or (c.startswith("Exit code") and "Claude Code did not run this command" not in c[:300]):
         return ""
-    if c.startswith(("[Tool call interrupted", "[Request interrupted")):
-        return "cut"
-    return "human" if c.startswith("The user doesn't want") else "guard"
+    for start, who in (("The user doesn't want", "human"), ("[Request interrupted", "human"), ("[Tool call interrupted", "cut"),
+                       ("PreToolUse", "guard"), ("Permission", "mode")):
+        if c.startswith(start):
+            return who
+    return "error"
+
+
+def deletes(cmd):
+    """Удаляет ли команда что-то кроме временных файлов. Слово в кавычках, как в сообщении коммита, не считается."""
+    try:
+        for words, _ in walk(cmd):
+            prog, rest = os.path.basename(words[0]), words[1:]
+            if prog in ("rm", "unlink", "rmdir") and not all(w.startswith("-") or temp_path(w) for w in rest):
+                return True
+            if prog == "find" and ("-delete" in rest or "rm" in rest):
+                return True
+            if prog == "xargs" and "rm" in rest:
+                return True
+            if prog == "git" and ("clean" in rest or ("worktree" in rest and "remove" in rest)):
+                return True
+        return bool(CODE_DELETES.search(cmd))
+    except No:
+        return bool(DELETES.search(cmd))
+
+
+def refusal(why, said, cmd):
+    """Отказали ли именно в удалении файлов. Обрыв сессии, «нет» на push или отказ показать ключ — не об этом."""
+    if why == "guard":
+        return bool(REFUSED.search(said) or (REFUSED_GIT.search(said) and deletes(cmd)))
+    if why == "human":
+        return deletes(cmd) or bool(RUNS_SCRIPT.search(cmd))
+    return why == "mode" and (deletes(cmd) or bool(REFUSED.search(said)))
 
 
 def session_text(data):
     """(тексты прежних вызовов этой сессии, тексты удалений, в которых отказал человек, был ли отказ в удалении).
-    Не в счёт вызовы, которые не запускались, и вызовы без ответа: текущий и соседние из того же сообщения. После первого отказа в удалении
-    упоминаний нет совсем: иначе хватило бы посмотреть на файл и повторить. Записанное после отказа докажет session_writes.
-    Какой именно путь отклонён, не разбираем."""
+    Не в счёт текущий вызов, незапущенные команды и удаления, которые ещё без ответа или прерваны. После первого отказа в
+    удалении упоминаний нет совсем: иначе хватило бы посмотреть на файл и повторить. Записанное после отказа докажет
+    session_writes. Какой именно путь отклонён, не разбираем."""
     cur, calls, refused, answered = data.get("tool_use_id"), {}, {}, set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for line in fh:
@@ -248,18 +281,17 @@ def session_text(data):
                     calls.setdefault(b.get("id"), (b.get("name"), b.get("input") or {}))
                 elif b.get("type") == "tool_result" and not_run(b):
                     refused[b.get("tool_use_id")] = (not_run(b), answer(b)[:600])
-    out, denied = [], []
+    out, human, strict = [], [], False
     for i, (tool, inp) in calls.items():
-        if i not in answered:
-            continue
-        why, said = refused.get(i, ("", ""))
+        why, said = refused.get(i, ("", "")) if i in answered else ("cut", "")
         cmd = str(inp.get("command") or "") if tool == "Bash" else ""
-        if why and cmd and (why == "human" or DELETES.search(cmd) or REFUSED.search(said)):
-            denied.append((why, cmd))
-        elif why in ("", "cut") and not denied:
+        if cmd and refusal(why, said, cmd):
+            strict = True
+            if why == "human" and deletes(cmd):
+                human.append(cmd)
+        elif not strict and (why == "" or (why == "cut" and not (cmd and deletes(cmd))) or (why == "error" and not cmd)):
             out.append(json.dumps(inp, ensure_ascii=False))
-    return "\n".join(out).replace("\\/", "/"), "\n".join(c for why, c in denied if why == "human" and DELETES.search(c)), \
-        bool(denied)
+    return "\n".join(out).replace("\\/", "/"), "\n".join(human), strict
 
 
 def variants(p):
@@ -606,7 +638,7 @@ def session_writes(data, names):
                         back.add(i)
                         continue
                     spans[i] = (began.pop(i), at)
-                    if i in single and not_run(b) in ("guard", "human"):  # файл не тронут
+                    if i in single and b.get("is_error") and not_run(b) != "cut":  # файл не тронут
                         del spans[i]
                     if b.get("is_error") or not isinstance(res, dict) or any(res.get(k) for k in NOT_DONE) \
                             or res.get("type") == "update":  # Write поверх готового файла
