@@ -199,11 +199,11 @@ def session_start(data):
 
 
 # Команда или встроенный скрипт удаляет: те же формы, что DEL_RE в safety-guard.sh.
-DELETES = re.compile(r"(?<![\w-])(?:rm|unlink|rmdir|rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|Remove-Item)(?![\w-])"
-                     r"|\bos\.remove\b|\s-delete\b|\bgit\b[^;&|\n]*\s(?:clean|worktree\s+remove)\b")
-
 CODE_DELETES = re.compile(r"\b(?:rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|os\.(?:remove|unlink|rmdir))\b")
-RUNS_SCRIPT = re.compile(r"(?:^|[\s;&|/])(?:python[\d.]*|node|perl|ruby|bash|sh|zsh)\s[^;&|]*\.(?:py|m?js|ts|pl|rb|sh)\b|(?:^|[\s;&|])\.{1,2}/\S")
+INTERPRETER = re.compile(r"^(?:python[\d.]*|node|perl|ruby)$")
+# Удаляющая часть команды: от неё до конца простой команды. Нужна, где разбор не удался или команду прервали.
+DELETE_PART = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:rm|unlink|rmdir)\s[^;&|\n]*|\bfind\s[^;&|\n]*(?:-delete|\brm)\b[^;&|\n]*"
+                         r"|\bgit\s[^;&|\n]*(?:\bclean|worktree\s+remove)\b[^;&|\n]*")
 # Так страж отвечает на удаление, даже если в самой команде его не видно: `python3 clean.py`.
 REFUSED = re.compile(r"Удаление не своего|удаляет файлы")
 # А так — и на другое: ветку или историю. Отказом в удалении файлов это считаем, если команда их удаляет.
@@ -219,12 +219,13 @@ def answer(b):
 
 
 def not_run(b):
-    """Кто не дал вызову выполниться: "human" — человек, "guard" — страж, "mode" — режим разрешений, "cut" — вызов прерван и
-    мог выполниться, "error" — прочая ошибка без кода выхода. Запускался — пусто."""
+    """Кто не дал вызову выполниться: "human" — человек, "guard" — страж, "mode" — режим разрешений, "esc" и "cut" —
+    вызов прервал человек или конец сессии, и он мог выполниться, "error" — прочая ошибка без кода выхода. Запускался — пусто."""
     c = answer(b)
     if not b.get("is_error") or (c.startswith("Exit code") and "Claude Code did not run this command" not in c[:300]):
         return ""
-    for start, who in (("The user doesn't want", "human"), ("[Request interrupted", "human"), ("[Tool call interrupted", "cut"),
+    for start, who in (("The user doesn't want to take this action right now", "esc"), ("The user doesn't want", "human"),
+                       ("[Request interrupted", "esc"), ("[Tool call interrupted", "cut"),
                        ("PreToolUse", "guard"), ("Permission", "mode")):
         if c.startswith(start):
             return who
@@ -234,28 +235,29 @@ def not_run(b):
 def deletes(cmd):
     """Удаляет ли команда что-то кроме временных файлов. Слово в кавычках, как в сообщении коммита, не считается."""
     try:
-        for words, _ in walk(cmd):
+        for words, _ in walk(strip_heredocs(cmd)):
             prog, rest = os.path.basename(words[0]), words[1:]
             if prog in ("rm", "unlink", "rmdir") and not all(w.startswith("-") or temp_path(w) for w in rest):
                 return True
-            if prog == "find" and ("-delete" in rest or "rm" in rest):
+            if (prog == "find" and ("-delete" in rest or "rm" in rest)) or (prog == "xargs" and "rm" in rest):
                 return True
-            if prog == "xargs" and "rm" in rest:
+            if prog == "git":
+                while rest and rest[0].startswith("-"):
+                    rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
+                if rest[:1] == ["clean"] or rest[:2] == ["worktree", "remove"]:
+                    return True
+            if INTERPRETER.match(prog) and CODE_DELETES.search(cmd):
                 return True
-            if prog == "git" and ("clean" in rest or ("worktree" in rest and "remove" in rest)):
-                return True
-        return bool(CODE_DELETES.search(cmd))
+        return False
     except No:
-        return bool(DELETES.search(cmd))
+        return bool(DELETE_PART.search(cmd))
 
 
 def refusal(why, said, cmd):
     """Отказали ли именно в удалении файлов. Обрыв сессии, «нет» на push или отказ показать ключ — не об этом."""
     if why == "guard":
         return bool(REFUSED.search(said) or (REFUSED_GIT.search(said) and deletes(cmd)))
-    if why == "human":
-        return deletes(cmd) or bool(RUNS_SCRIPT.search(cmd))
-    return why == "mode" and (deletes(cmd) or bool(REFUSED.search(said)))
+    return why in ("human", "esc", "mode") and (deletes(cmd) or (why == "mode" and bool(REFUSED.search(said))))
 
 
 def session_text(data):
@@ -287,9 +289,11 @@ def session_text(data):
         cmd = str(inp.get("command") or "") if tool == "Bash" else ""
         if cmd and refusal(why, said, cmd):
             strict = True
-            if why == "human" and deletes(cmd):
+            if why in ("human", "esc"):
                 human.append(cmd)
-        elif not strict and (why == "" or (why == "cut" and not (cmd and deletes(cmd))) or (why == "error" and not cmd)):
+        elif not strict and (why in ("", "cut", "esc") or (why == "error" and not cmd)):
+            if cmd and why:  # прерванная или ещё идущая: что она удаляет, своим не считаем
+                inp = {"command": "" if deletes(cmd) and CODE_DELETES.search(cmd) else DELETE_PART.sub(" ", cmd)}
             out.append(json.dumps(inp, ensure_ascii=False))
     return "\n".join(out).replace("\\/", "/"), "\n".join(human), strict
 
@@ -638,7 +642,7 @@ def session_writes(data, names):
                         back.add(i)
                         continue
                     spans[i] = (began.pop(i), at)
-                    if i in single and b.get("is_error") and not_run(b) != "cut":  # файл не тронут
+                    if i in single and b.get("is_error") and not_run(b) not in ("cut", "esc"):  # файл не тронут
                         del spans[i]
                     if b.get("is_error") or not isinstance(res, dict) or any(res.get(k) for k in NOT_DONE) \
                             or res.get("type") == "update":  # Write поверх готового файла

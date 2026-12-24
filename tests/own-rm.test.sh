@@ -157,12 +157,20 @@ one() { # ждём, имя случая, команда, ответ на неё
   check "$1" 'rm -f ~/work/new/unclean.txt' "$2"
 }
 one ask 'deletion cut off, then repeated' 'rm -f ~/work/new/unclean.txt' '[Request interrupted by user for tool use]'
-one ask 'the user refused a script' 'python3 ~/work/new/clean.py' "The user doesn't want to proceed with this tool use."
 one ask 'git clean refused' 'cd ~/work/new && git clean -fdx' 'PreToolUse:Bash hook error: Команда стирает незакоммиченное'
 one ask 'git worktree remove refused' 'cd ~/work/new && git worktree remove -f foreign && git branch -D foreign' 'PreToolUse:Bash hook error: Удаление ветки с силой'
 one ask 'the user refused rm in a chain' 'cd ~/work/new && rm -f unclean.txt' "The user doesn't want to proceed with this tool use."
 one ask 'refused by the permission mode' 'rm -f ~/work/new/unclean.txt' 'Permission to use Bash has been denied'
 # Отказ не в удалении прежнее правило не меняет.
+ESC="The user doesn't want to take this action right now. STOP what you are doing"
+one ask 'the user stopped rm' 'rm -f ~/work/new/unclean.txt' "$ESC"
+one ask 'git clean with global flags' 'git -C ~/work/new clean -fdx' "The user doesn't want to proceed with this tool use."
+one allow 'the user stopped a script' 'bash tests/run.sh' "$ESC"
+one allow 'the user refused a heredoc edit' "python3 - <<'E'
+p = 'auto.test.ts'
+E" "The user doesn't want to proceed with this tool use."
+one allow 'a branch named clean' 'git checkout clean' "The user doesn't want to proceed with this tool use."
+one allow 'searching for a deletion' 'grep -n rmtree src' "The user doesn't want to proceed with this tool use."
 one allow 'the user refused a push' 'git push origin main' "The user doesn't want to proceed with this tool use."
 one allow 'commit message with the word clean' "git commit -m 'chore: clean up, rm old imports'" 'PreToolUse:Bash hook error: Подпись в коммите'
 one allow 'another refusal, temp file in the chain' 'cat ~/.ssh/key; rm -f /tmp/log.txt' 'PreToolUse:Bash hook error: Не показываю приватный ключ'
@@ -176,6 +184,15 @@ jq -cn '{message:{content:[{type:"tool_use",id:"e1",name:"Edit",input:{file_path
 jq -cn '{message:{content:[{type:"tool_result",tool_use_id:"e1",is_error:true,content:"String to replace not found: удаляет файлы"}]}}' >>"$TR"
 said e2 'python3 gen.py --out ~/work/new/unclean.txt' ok
 check allow 'rm -f ~/work/new/unclean.txt' 'a failed Edit is not a refusal'
+alone() { # ждём, имя, команда, ответ: файл назван только в ней
+  : >"$TR"
+  said n1 "$3" "$4"
+  check "$1" 'rm -f ~/work/new/unclean.txt' "$2"
+}
+alone allow 'written by a command the user stopped' 'echo 1 > ~/work/new/unclean.txt; sleep 99' "$ESC"
+alone allow 'written in a cut chain after rm' 'rm -rf ~/work/new/out; python3 gen.py --out ~/work/new/unclean.txt' '[Tool call interrupted: the session'
+alone ask 'only the cut rm named it' 'mkdir -p ~/work/new/gen2; rm -f ~/work/new/unclean.txt' '[Tool call interrupted: the session'
+alone ask 'only a cut find named it' 'find ~/work/new/unclean.txt -delete; true' '[Tool call interrupted: the session'
 ask_agent() { jq -cn --arg i "$1" --arg t "$2" --argjson in "$3" '{message:{content:[{type:"tool_use",id:$i,name:$t,input:$in}]}}' >"$TR"; }
 ask_agent a1 Agent '{"prompt":"сделай ~/work/new/unclean.txt и потом убери"}'
 check allow 'rm -f ~/work/new/unclean.txt' 'a subagent still running'
