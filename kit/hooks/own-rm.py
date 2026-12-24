@@ -540,17 +540,22 @@ def stamp(line):
         return None
 
 
+def on_disk(p):
+    """Настоящее место локального файла: без ссылок, `..` и разницы в регистре."""
+    return os.path.realpath(os.path.expanduser(p)).lower()
+
+
 def session_writes(data, names):
     """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь): [id]}, {id: (начало, конец)} и
-    {id: (где, путь)} для Write и Edit: они трогают один известный файл. Edit своим файл не делает. Команды с ошибкой в
-    ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена удаляемых файлов:
-    остальные вызовы не разбираем."""
+    {id: место на диске} для Write, Edit и NotebookEdit: они трогают один известный файл, а своим его делает только Write.
+    Команды с ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена
+    удаляемых файлов: остальные команды не разбираем."""
     cur, began, spans, found, out, back, single = data.get("tool_use_id"), {}, {}, {}, {}, set(), {}
     with open(data.get("transcript_path") or "", "rb") as fh:
         for raw in fh:
             if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
                 continue
-            use = b'"tool_use"' in raw and any(t in raw for t in (b'"Bash"', b'"Write"', b'"Edit"'))
+            use = b'"tool_use"' in raw and any(t in raw for t in (b'"Bash"', b'"Write"', b'"Edit"', b'"NotebookEdit"'))
             if not use and not ((b'"tool_result"' in raw or b"<tool-use-id>" in raw) and any(c.encode() in raw for c in began)):
                 continue
             try:
@@ -566,12 +571,13 @@ def session_writes(data, names):
             for b in blocks if isinstance(blocks, list) else []:
                 if not isinstance(b, dict):
                     continue
-                if b.get("type") == "tool_use" and b.get("name") in ("Write", "Edit") and b.get("id"):
-                    path = place(str((b.get("input") or {}).get("file_path") or ""), None, False)
-                    if path and os.path.basename(path) in names:
-                        began[b["id"]], single[b["id"]] = at, ((None, None), path)
-                        if b["name"] == "Write":
-                            found[b["id"]] = {single[b["id"]]}
+                if b.get("type") == "tool_use" and b.get("name") in ("Write", "Edit", "NotebookEdit") and b.get("id"):
+                    inp = b.get("input") or {}
+                    path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+                    began[b["id"]], single[b["id"]] = at, on_disk(path)
+                    path = place(path, None, False)
+                    if b["name"] == "Write" and path and os.path.basename(path) in names:
+                        found[b["id"]] = {((None, None), path)}
                 elif b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
                     began[b["id"]] = at
                     inp = b.get("input") or {}
@@ -592,6 +598,8 @@ def session_writes(data, names):
                         back.add(i)
                         continue
                     spans[i] = (began.pop(i), at)
+                    if i in single and not_run(b) in ("guard", "human"):  # файл не тронут
+                        del spans[i]
                     if b.get("is_error") or not isinstance(res, dict) or any(res.get(k) for k in NOT_DONE) \
                             or res.get("type") == "update":  # Write поверх готового файла
                         continue
@@ -748,7 +756,8 @@ def judge(data):
 
             # помеха — всё, что шло в это время и могло тронуть этот файл; Write и Edit другого файла не могли
             running = {i for i, (a, z) in spans.items()
-                       if a - CLOCK <= born <= z + CLOCK and (i not in single or same(single[i]))}
+                       if a - CLOCK <= born <= z + CLOCK
+                       and (i not in single or (not where[0] and single[i] == on_disk(p)))}
             return any(same((w, x)) and running <= set(ids)
                        and any(i in running and changed <= spans[i][1] + CLOCK for i in ids)
                        for (w, x), ids in files.items())

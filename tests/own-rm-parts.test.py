@@ -270,7 +270,15 @@ check("ask", [NO, WR, "cd ~/work/case && git pull"], RM_O, {O: NEW}, "рядом
 OVER = "cd ~/work/case && echo 1 > out.txt"
 check("ok", [NO, OVER], RM_O, {O: NEW}, "запись в папке из cd")
 check("ask", [NO, (*WR, {"type": "update"}), OVER], RM_O, {O: NEW}, "Write заменил файл, затем запись")
-check("ask", [NO, (*WR[:2], True), OVER], RM_O, {O: NEW}, "упавший Write, затем запись")
+check("ok", [NO, (*WR[:2], True), OVER], RM_O, {O: NEW}, "упавший Write файл не тронул")
+check("ok", [("Edit", {"file_path": f"{HOMEDIR}/work/case/out.txt"}, True), OVER], RM_O, {O: NEW}, "упавший Edit без отказов")
+for tool, key, path in (("Edit", "file_path", "work/x/../case/out.txt"), ("Edit", "file_path", "Work/case/out.txt"),
+                        ("Write", "file_path", "work/x/../case/out.txt"), ("NotebookEdit", "notebook_path", "work/case/out.txt")):
+    check("ask", [NO, (tool, {key: f"{HOMEDIR}/{path}"}, False, {"type": "update"}), OVER], RM_O, {O: NEW}, f"{tool} {path}, затем запись")
+with tempfile.TemporaryDirectory() as tmp:
+    m.os.mkdir(f"{tmp}/real")
+    m.os.symlink(f"{tmp}/real", f"{tmp}/link")
+    assert m.on_disk(f"{tmp}/link/a.txt") == m.on_disk(f"{tmp}/real/a.txt"), "путь через ссылку — тот же файл"
 ED = ("Edit", {"file_path": f"{HOMEDIR}/work/case/out.txt", "old_string": "a", "new_string": "b"}, False)
 check("ask", [NO, ED, OVER], RM_O, {O: NEW}, "Edit заменил файл, затем запись")
 check("ask", [NO, ED], RM_O, {O: NEW}, "один Edit файл своим не делает")
