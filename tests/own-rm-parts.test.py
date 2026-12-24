@@ -245,5 +245,11 @@ for name, c in (("фоновая", BG), ("ушла в фон сама", BT)):
     check("ask", [At(c, (START + 5, START + 6, START + 55)), CP], RM_O, {O: NEW}, f"{name}, кончилась позже записи")
     check("ok", [At(c, (START + 5, START + 6, START + 20)), CP], RM_O, {O: NEW}, f"{name}, кончилась раньше")
 
+# после отказа в удалении доказывает только запись
+NO = At(("Bash", {"command": RM_O}, True), (START + 5, START + 6))
+check("ok", [NO, CP], RM_O, {O: NEW}, "записан после отказа")
+check("ok", [NO, "echo 1 > ~/work/case/out.txt"], RM_O, {O: NEW}, "записан после отказа по полному пути")
+check("ask", [NO, "ls -l ~/work/case/out.txt"], RM_O, {O: NEW}, "после отказа только посмотрели")
+
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)

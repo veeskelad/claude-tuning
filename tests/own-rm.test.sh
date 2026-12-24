@@ -36,13 +36,18 @@ said t1a 'mkdir -p ~/work/new/build && echo n > ~/work/new/out.txt' ok
 said t1b 'cat ~/work/old/notes.txt' ok
 # Вызовы, которые не запускались, путь не называют: отказ стража, человека или Claude Code, соседний вызов без ответа.
 # После отказа в удалении не считаются и простые упоминания.
-for f in refused denied pending failed mixed lines found old_bash looked before; do echo n >"$H/work/new/$f.txt"; done
+for f in refused denied pending failed mixed lines found old_bash looked before broken unclean; do echo n >"$H/work/new/$f.txt"; done
+said r4 'echo n > ~/work/new/failed.txt; false' 'Exit code 1'
+said r5 'cat > ~/work/new/mixed.txt' 'PreToolUse:Bash hook error: Не показываю приватный ключ'
+said r5b 'echo n > ~/work/new/mixed.txt' ok
+said r11 'echo n > ~/work/new/before.txt' ok
+said h1 'echo n > ~/work/new/human.txt' ok
+said h9 'echo n > ~/work/new/sibling.txt' ok
+said k1 'echo n > ~/work/new/mine.txt && echo n > ~/work/new/read.txt' ok
+said r0 'echo n > ~/work/new/broken.txt; sleep 99' '[Tool call interrupted: the session ended before'
 said r1 'rm -f ~/work/new/refused.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
 said r2 'rm -f ~/work/new/denied.txt' "The user doesn't want to proceed with this tool use."
 said r3 'rm -f ~/work/new/pending.txt' ''
-said r4 'echo n > ~/work/new/failed.txt; false' 'Exit code 1'
-said r5 'cat > ~/work/new/mixed.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
-said r5b 'echo n > ~/work/new/mixed.txt' ok
 said r6 "cd ~/x
 rm -f ~/work/new/lines.txt" ''
 said r7 'find ~/work/new/found.txt -delete' ''
@@ -50,13 +55,11 @@ said r8 'rm -f ~/work/new/old_bash.txt' 'Exit code 126
 Claude Code did not run this command: this shell (bash 3.2.57) is too old'
 said r9 'rm -f ~/work/new/looked.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
 said r10 'ls -l ~/work/new/looked.txt' ok
-said r11 'echo n > ~/work/new/before.txt' ok
 said r12 'rm -f ~/work/new/before.txt ~/work/old/notes.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
 # Отказ, где путь назван иначе: через cd, папкой, маской, скриптом. Потом на файл только посмотрели.
 G='PreToolUse:Bash hook error: Удаление не своего файла'
 mkdir -p "$H/work/new/lib" "$H/work/new/gen"
 for f in rel.txt masked.log scripted.txt human.txt sibling.txt lib/a.txt gen/a.txt; do echo n >"$H/work/new/$f"; done
-said h1 'echo n > ~/work/new/human.txt' ok
 said h2 'cd ~/work/new && rm -f rel.txt' "$G"
 said h3 'rm -rf ~/work/new/lib' "$G"
 said h4 'cd ~/work/new && rm -rf gen/' "$G"
@@ -64,11 +67,9 @@ said h5 'rm -f ~/work/new/*.log' "$G"
 said h6 "python3 -c \"import os; os.remove(os.path.expanduser('~/work/new/scripted.txt'))\"" "$G"
 said h7 'rm -f ~/work/new/human.txt' "The user doesn't want to proceed with this tool use."
 said h8 'ls -l ~/work/new/rel.txt ~/work/new/lib/a.txt ~/work/new/gen/a.txt ~/work/new/masked.log ~/work/new/scripted.txt' ok
-said h9 'echo n > ~/work/new/sibling.txt' ok
 # Остальные записи того же пути и вызовы не из Bash.
 mkdir -p "$H/work/new/dot" "$H/work/new/inner"
 for f in 'a b.txt' home.txt var.txt told.txt wrote.txt mine.txt read.txt inner/x.txt dot/x.txt; do echo n >"$H/work/new/$f"; done
-said k1 'echo n > ~/work/new/mine.txt && echo n > ~/work/new/read.txt' ok
 said k2 'rm -f ~/work/new/inner/x.txt' "$G"
 said k3 'cd ~/work/new/dot && rm -rf .' "$G"
 said k4 'rm -f "$HOME/work/new/a b.txt" "$HOME"/work/new/home.txt' "$G"
@@ -82,6 +83,11 @@ other() { # id, инструмент, вход
 }
 other k9 SendMessage '{"message":"страж не дал удалить ~/work/new/told.txt"}'
 other k10 Write '{"file_path":"~/work/new/wrote.txt","content":"о файле ~/work/new/told.txt"}'
+said m1 'mkdir -p ~/work/new/after' ok
+said m2 "sed -n 1,20p ~/work/new/looked.txt; awk 1 ~/work/new/looked.txt
+for f in ~/work/new/looked.txt; do ls -l \$f; done" ok
+said m3 'ls -l ~/work/new/looked.txt > /tmp/o; git log -- ~/work/new/looked.txt # it is' ok
+mkdir -p "$H/work/new/after"
 
 decision() {
   local out
@@ -136,6 +142,13 @@ check ask 'rm -f ~/work/new/told.txt' 'named only in a message and in a text of 
 check allow 'rm -f ~/work/new/wrote.txt' 'written by the Write tool after a refusal'
 check allow 'rm -f ~/work/new/mine.txt' 'own file, the user said no in another folder'
 check allow 'rm -f ~/work/new/read.txt' 'own file that a refused command only read'
+check allow 'rm -rf ~/work/new/after' 'folder made after a refusal'
+check allow 'rm -f ~/work/new/broken.txt' 'written by a call that was interrupted'
+# Скрипт, который удаляет: в команде слов удаления нет, отказ виден только по ответу стража.
+: >"$TR"
+said s1 'python3 ~/work/new/clean.py' 'PreToolUse:Bash hook error: Скрипт clean.py удаляет файлы, и его нет в основной ветке'
+said s2 'ls -l ~/work/new/unclean.txt' ok
+check ask 'rm -f ~/work/new/unclean.txt' 'a script that deletes was refused, then the file was looked at'
 ln -s "$H/work/old/notes.txt" "$H/work/new/link"
 check ask 'rm -f ~/work/new/link' 'symlink'
 

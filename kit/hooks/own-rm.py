@@ -202,35 +202,39 @@ def session_start(data):
 DELETES = re.compile(r"(?<![\w-])(?:rm|unlink|rmdir|rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|Remove-Item)(?![\w-])"
                      r"|\bos\.remove\b|\s-delete\b")
 
-LOOKS = {"ls", "cat", "head", "tail", "stat", "file", "find", "grep", "rg", "wc", "du", "df", "tree", "less", "test", "[", "diff",
-         "cmp", "readlink", "realpath", "basename", "dirname", "shasum", "sha1sum", "sha256sum", "md5", "md5sum", "jq", "sort", "uniq",
-         "cut", "echo", "printf", "pwd", "date", "true", "cd", "rm", "unlink", "rmdir", "sleep", "which", "lsof", "mdls", "open"}
-LOOK_REDIR = re.compile(r"\d?>&\d|&?\d?>>?\s*/dev/null")
+# Так страж отвечает на удаление, даже если в самой команде его не видно: `python3 clean.py`.
+REFUSED = re.compile(r"Удаление не своего|удаляет файлы")
 
 
-def not_run(b):
-    """Команда не запускалась: "human" — отказал человек, "guard" — страж или сам Claude Code; запускалась — ""."""
+def answer(b):
+    """Текст ответа инструмента."""
     c = b.get("content")
     if isinstance(c, list):
         c = "".join(x.get("text") or "" for x in c if isinstance(x, dict))
-    c = c if isinstance(c, str) else ""
-    if not b.get("is_error") or (c.startswith("Exit code") and "Claude Code did not run this command" not in c[:300]):
-        return ""
-    return "human" if c.startswith("The user doesn't want") else "guard"
+    return c if isinstance(c, str) else ""
 
 
-def only_looks(cmd):
-    """Команда только смотрит или удаляет: после неё нельзя сказать, что файл создала сессия."""
-    try:
-        return ">" not in LOOK_REDIR.sub("", cmd) and all(os.path.basename(w[0]) in LOOKS for w, _ in walk(cmd))
-    except No:
+def not_run(b):
+    """Ответ говорит, что вызов не запускался: отказал человек, страж или сам Claude Code. Прерванный мог и выполниться."""
+    c = answer(b)
+    if not b.get("is_error") or c.startswith(("[Tool call interrupted", "[Request interrupted")):
         return False
+    return not c.startswith("Exit code") or "Claude Code did not run this command" in c[:300]
+
+
+def made_dirs(cmd):
+    """Пути, которые назвал mkdir."""
+    try:
+        return [w for words, _ in walk(cmd) if os.path.basename(words[0]) == "mkdir" for w in words[1:]]
+    except No:
+        return []
 
 
 def session_text(data):
     """(тексты прежних вызовов этой сессии, тексты удалений, в которых отказал человек). Не в счёт вызовы, которые не
-    запускались, и вызовы без ответа: текущий и соседние из того же сообщения. После первого отказа в удалении не в счёт и
-    те, что только смотрят или пишут о файле: иначе хватило бы `ls` и повтора. Какой именно путь отклонён, не разбираем."""
+    запускались, и вызовы без ответа: текущий и соседние из того же сообщения. После первого отказа в удалении
+    упоминанием считаются только Write и mkdir: иначе хватило бы посмотреть на файл и повторить. Файл, записанный командой
+    после отказа, докажет session_writes. Какой именно путь отклонён, не разбираем."""
     cur, calls, refused, answered = data.get("tool_use_id"), {}, {}, set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for line in fh:
@@ -248,22 +252,20 @@ def session_text(data):
                 if b.get("type") == "tool_use" and b.get("id") != cur:
                     calls.setdefault(b.get("id"), (b.get("name"), b.get("input") or {}))
                 elif b.get("type") == "tool_result" and not_run(b):
-                    refused[b.get("tool_use_id")] = not_run(b)
+                    refused[b.get("tool_use_id")] = answer(b)[:600]
     out, denied, strict = [], [], False
     for i, (tool, inp) in calls.items():
         cmd = str(inp.get("command") or "")
         if i not in answered:
             continue
         if i in refused:
-            if DELETES.search(cmd):
+            if DELETES.search(cmd) or REFUSED.search(refused[i]):
                 strict = True
-                if refused[i] == "human":
+                if refused[i].startswith("The user doesn't want"):
                     denied.append(cmd)
             continue
-        if strict and tool == "Write":
-            inp = {"file_path": inp.get("file_path")}
-        elif strict and (tool != "Bash" or only_looks(cmd)):
-            continue
+        if strict:
+            inp = {"path": inp.get("file_path")} if tool == "Write" else {"path": made_dirs(cmd)} if tool == "Bash" else {}
         out.append(json.dumps(inp, ensure_ascii=False))
     return "\n".join(out).replace("\\/", "/"), "\n".join(denied)
 
