@@ -32,7 +32,7 @@ def iso(sec):
 
 
 def verdict(prev, cmd, births, home):
-    """prev — прежние вызовы: команда Bash или (инструмент, вход, ошибка ли в ответе). births: путь -> время создания;
+    """prev — прежние вызовы: команда Bash или (инструмент, вход, ошибка ли в ответе, поля ответа). births: путь -> время создания;
     путь с `/` на конце — папка, нет пути — нет файла. home — домашняя папка на сервере."""
     kinds = {p.rstrip("/"): "directory" if p.endswith("/") else "regular file" for p in births}
     births = {p.rstrip("/"): b for p, b in births.items()}
@@ -48,25 +48,26 @@ def verdict(prev, cmd, births, home):
     local = {m.norm(p): p for p in births}
     f = tempfile.NamedTemporaryFile("w")  # исчезает сам при закрытии
     for i, c in enumerate(prev):
-        tool, inp, err = ("Bash", {"command": c}, False) if isinstance(c, str) else c
+        tool, inp, err, extra = ("Bash", {"command": c}, False, {}) if isinstance(c, str) else (*c, {})[:4]
         f.write(json.dumps({"timestamp": iso(RAN[0]), "message": {"content": [
             {"type": "tool_use", "id": f"call{i}", "name": tool, "input": inp}]}}, ensure_ascii=False) + "\n")
-        f.write(json.dumps({"timestamp": iso(RAN[1]), "message": {"content": [
+        f.write(json.dumps({"timestamp": iso(RAN[1]), "toolUseResult": dict({"stdout": ""}, **extra), "message": {"content": [
             {"type": "tool_result", "tool_use_id": f"call{i}", "is_error": err, "content": ""}]}}) + "\n")
     f.flush()
     path = m.os.path
-    saved = (m.subprocess.run, m.session_start, m.birth_local, m.git_clean, path.lexists, path.islink, path.isdir)
+    saved = (m.subprocess.run, m.session_start, m.birth_local, m.git_clean, path.lexists, path.islink, path.isdir, path.isfile)
     m.subprocess.run, m.session_start, m.git_clean = fake_run, lambda d: START, lambda p: False
     m.birth_local = lambda p: births[local[p]] if p in local else OLD
     path.lexists, path.islink = lambda p: p in local, lambda p: False
     path.isdir = lambda p: p in local and kinds[local[p]] == "directory"
+    path.isfile = lambda p: p in local and kinds[local[p]] != "directory"
     try:
         m.judge({"tool_input": {"command": cmd}, "tool_use_id": "now", "transcript_path": f.name})
         return "ok"
     except m.No:
         return "ask"
     finally:
-        (m.subprocess.run, m.session_start, m.birth_local, m.git_clean, path.lexists, path.islink, path.isdir) = saved
+        (m.subprocess.run, m.session_start, m.birth_local, m.git_clean, path.lexists, path.islink, path.isdir, path.isfile) = saved
         f.close()
 
 
@@ -102,7 +103,7 @@ check("ok", "cd ~/work/case && cp ../src/out.txt . && ls", RM_O, {}, "файла
 check("ok", "cd ~/work/case && cp -p /srv/src/out.txt ./ && ls", RM_O, {O: NEW}, "cp в текущую папку")
 check("ok", "cd ~/work/case\ncat > out.txt <<'EOF'\nтекст `с` $(чем) угодно; rm || exit\nEOF\npython3 x.py; ls | head", RM_O,
       {O: NEW}, "heredoc и команды после него")
-check("ok", "cd ~/work/case && mkdir build", "rm -rf ~/work/case/build", {"~/work/case/build/": NEW}, "папка, созданная mkdir")
+check("ask", "cd ~/work/case && mkdir build", "rm -rf ~/work/case/build", {"~/work/case/build/": NEW}, "папка: внутри уже может быть чужое")
 
 # --- Не доказано: вопрос, как раньше ---
 check("ask", SCP, f"ssh srv rm -f {T}", {T: OLD}, "файл старше сессии")
@@ -115,7 +116,7 @@ check("ask", "cd /etc/netplan && cp /srv/a.conf ./", "sudo rm -f /etc/netplan/a.
 # имя — обычное слово
 check("ask", "cd ~/work/case && npm run build > /tmp/log", "rm -rf ~/work/case/build", {"~/work/case/build/": NEW}, "имя папки как слово")
 check("ask", "cd ~/projects/app && ls > /tmp/l", "rm -rf ~/projects/app/app", {"~/projects/app/app/": NEW}, "имя внутри пути")
-check("ok", "cd ~/work/case && mkdir -p build", "rm -rf ~/work/case/build", {"~/work/case/build/": NEW}, "mkdir -p создал папку")
+check("ask", "cd ~/work/case && mkdir -p build", "rm -rf ~/work/case/build", {"~/work/case/build/": NEW}, "mkdir -p: то же")
 check("ask", "cd ~/work/case && mkdir -p build", "rm -rf ~/work/case/build", {"~/work/case/build/": EARLY}, "mkdir -p: папка уже была")
 check("ask", "cd ~/work && cp /srv/x/case ./", "rm -rf ~/work/case", {"~/work/case/": NEW}, "записан файл, а удаляется папка")
 # только чтение
@@ -171,6 +172,19 @@ check("ask", "scp a.txt srv:app/x/", f"ssh srv rm -f /home/{USER}/app/x/a.txt", 
 check("ask", "ssh srv \"sudo bash -c 'cd ~/app/x && echo 1 > a.txt'\"", "ssh srv rm -f ~/app/x/a.txt", {"~/app/x/a.txt": NEW}, "sudo меняет ~")
 check("ask", "ssh srv -p 2222 'cd /srv/app/data && echo 1 > a.txt'", RM_D, {D: NEW}, "порт после имени сервера")
 check("ask", "ssh srv -l root 'cd /srv/app/data && echo 1 > a.txt'", RM_D, {D: NEW}, "пользователь после имени сервера")
+
+# третье ревью: замена файла, фон, скрытая ошибка, sudo, `<<` в кавычках
+CP = "cd ~/work/case && cp /srv/x/new out.txt"
+check("ok", CP, RM_O, {O: NEW}, "cp под другим именем")
+check("ask", CP + " && sed -i 's/a/b/' out.txt", RM_O, {O: NEW}, "sed -i заменил старый файл")
+check("ask", CP + " && git checkout out.txt", RM_O, {O: NEW}, "git заменил файл")
+check("ask", "scp a.txt srv:/srv/app/data/ && ssh srv 'cd /srv/app/data && mv b a.txt'", RM_D, {D: NEW}, "mv на сервере после scp")
+check("ask", "cd ~/work/case && ls & echo 1 > out.txt", RM_O, {O: NEW}, "cd в фоновой цепочке")
+for k, v in (("backgroundTaskId", "b1"), ("returnCodeInterpretation", "No matches found"), ("interrupted", True)):
+    check("ask", [("Bash", {"command": CP + " && grep -q foo y"}, False, {k: v})], RM_O, {O: NEW}, f"ответ с {k}")
+check("ask", "cd ~/a && sudo cd ~/work/case && echo 1 > out.txt", RM_O, {O: NEW}, "sudo cd не меняет папку")
+check("ask", "sudo scp a.txt srv:/srv/app/data/", RM_D, {D: NEW}, "sudo scp: вход по настройкам root")
+check("ask", 'cd ~/work/case && echo "<<EOF"\ncd ~/b\necho EOF\nEOF\necho 1 > out.txt', RM_O, {O: NEW}, "<< в кавычках")
 
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)
