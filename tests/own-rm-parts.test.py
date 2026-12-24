@@ -258,13 +258,26 @@ check("ask", [NO, WR], f"ssh srv rm -f {HOMEDIR}/work/case/out.txt", {f"{HOMEDIR
 check("ask", [NO, ("Write", {"file_path": f"{HOMEDIR}/work/case/my.md", "content": "out.txt"}, False)], RM_O, {O: NEW}, "Write соседнего файла")
 check("ask", [NO, "ls -l ~/work/case/out.txt"], RM_O, {O: NEW}, "после отказа только посмотрели")
 
+ED = ("Edit", {"file_path": f"{HOMEDIR}/work/case/out.txt", "old_string": "a", "new_string": "b"}, False)
 # Write одноимённого файла рядом по времени другому пути не мешает
 WT = ("Write", {"file_path": f"{HOMEDIR}/work/case/a.timer", "content": "x"}, False)
 UP = "cd ~/work/case && scp a.timer srv:.config/systemd/user/"
 check("ok", [WT, UP], f"ssh srv rm -f {T}", {T: NEW}, "Write и сразу scp")
 check("ok", [WT, "cd ~/work/other && cat ../case/z > a.timer"], "rm -f ~/work/other/a.timer", {"~/work/other/a.timer": NEW}, "Write и запись в другой папке")
 check("ask", [WR, "cd ~/work/case && git pull"], RM_O.replace("~", HOMEDIR), {O: OLD}, "Write поверх старого файла")
-check("ask", [NO, WR, "cd ~/work/case && git pull"], RM_O, {O: NEW}, "рядом с Write шла другая команда")
+check("ok", [NO, WR, "cd ~/work/case && git pull"], RM_O, {O: NEW}, "новый файл через Write, рядом шла другая команда")
+# после отказа: полный путь в команде и время создания — этого достаточно
+RP, PULL = "/home/me/jobs/x/a.txt", "cd ~/repo && git pull"
+RRM = f"ssh srv rm -f {RP}"
+for cmd in (f"ssh srv 'mkdir -p /home/me/jobs/x'; ssh srv 'echo 1 > {RP}'; mkdir -p ~/z; ls ~/z", f"scp a.txt srv:{RP}; ls",
+            f"ssh srv 'echo 1 | tee {RP}'; ls"):
+    check("ok", [NO, cmd, PULL], RRM, {RP: NEW}, f"полный путь: {cmd}")
+    check("ask", [NO, cmd, PULL], RRM, {RP: EARLY}, f"файл был раньше: {cmd}")
+check("ask", [NO, "ssh srv 'cd jobs/x && echo 1 > a.txt'", PULL], RRM, {RP: NEW}, "неполный путь, рядом шла другая команда", home="/home/me")
+check("ask", [NO, "scp a.txt srv:/home/me/jobs/x/; ls"], RRM, {RP: NEW}, "названа только папка, исход scp неизвестен")
+check("ask", [NO, f"ssh srv 'cat {RP}'; ls"], RRM, {RP: NEW}, "полный путь только прочитали")
+check("ask", [NO, f"ssh other 'echo 1 > {RP}'; ls"], RRM, {RP: NEW}, "полный путь на другом сервере")
+check("ask", [NO, ED, f"echo 1 > {HOMEDIR}/work/case/out.txt; ls"], RM_O, {O: NEW}, "полный путь, но рядом Edit этого файла")
 
 # а вот замена того же файла через Write или Edit — помеха: время создания могло прийти от неё
 OVER = "cd ~/work/case && echo 1 > out.txt"
@@ -284,7 +297,6 @@ with tempfile.TemporaryDirectory() as tmp:
     open(f"{tmp}/real/a.txt", "w").close()
     assert m.same_file(f"{tmp}/link/a.txt", f"{tmp}/real/a.txt"), "путь через ссылку — тот же файл"
     assert m.same_file(f"{tmp}/real/A.txt", f"{tmp}/real/a.txt") == m.os.path.exists(f"{tmp}/real/A.txt"), "регистр — как на этом диске"
-ED = ("Edit", {"file_path": f"{HOMEDIR}/work/case/out.txt", "old_string": "a", "new_string": "b"}, False)
 check("ask", [NO, ED, OVER], RM_O, {O: NEW}, "Edit заменил файл, затем запись")
 check("ask", [NO, ED], RM_O, {O: NEW}, "один Edit файл своим не делает")
 check("ok", [NO, ("Edit", {"file_path": f"{HOMEDIR}/work/other/out.txt"}, False), OVER], RM_O, {O: NEW}, "Edit одноимённого файла в другой папке")

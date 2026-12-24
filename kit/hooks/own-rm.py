@@ -490,7 +490,8 @@ def copy_targets(words, bool_flags, value_flags=()):
 
 
 def writes(text, where, cwd, sure, out, src):
-    """Дописывает в out (где, путь) для файлов, которые пишет команда. where — (сервер, пользователь).
+    """Дописывает в out (где, путь, полный ли он в команде) для файлов, которые пишет команда. where — (сервер, пользователь).
+    Неполный путь считается, только если команда точно выполнилась; полный — всегда: время создания сверит wrote.
     Считаются `>`, tee, cp и scp, только файлы: время папки ничего не говорит о том, что в ней. Есть в команде mv, rsync,
     sed -i и подобные (REPLACES) — не считается ничего: они могут заменить старый файл новым, и время его создания тоже
     попадёт в окно команды. В src — что команда копировала: такая копия могла вернуться на место с прежними данными."""
@@ -500,10 +501,10 @@ def writes(text, where, cwd, sure, out, src):
     remote = bool(where[0])
     lead = True  # до команды в её цепочке && были только cd: не удался cd — нет папки, нет и файла в ней
 
-    def add(w, p, base):
-        full = place(p, base, bool(w[0]))
-        if full:
-            out.add((w, full))
+    def add(w, p, base, certain, named=True):  # named — в команде сам файл, а не только его папка
+        full, whole = place(p, base, bool(w[0])), named and p.startswith(("/", "~/"))
+        if full and (certain or whole):
+            out.add((w, full, whole))
 
     moved = False
     for n, (op, words, outs) in enumerate(cmds):
@@ -515,9 +516,8 @@ def writes(text, where, cwd, sure, out, src):
         prog = os.path.basename(words[0]) if words else ""
         if sudo and prog in ("cd", "ssh", "scp"):
             raise No("sudo меняет папку или вход")
-        if done or (sure and lead):
-            for p in outs:
-                add(where, p, cwd)
+        for p in outs:
+            add(where, p, cwd, done or (sure and lead))
         if prog == "cd":
             arg = words[1] if len(words) == 2 else ("~" if len(words) == 1 else None)
             after = cmds[n + 1][0] if n + 1 < len(cmds) else ";"
@@ -547,11 +547,9 @@ def writes(text, where, cwd, sure, out, src):
             if len(words) != 3 or words[1] != "-c" or sudo:
                 raise No("неясно, что выполнила оболочка")  # bash -s <<EOF, bash x.sh
             writes(words[2], where, cwd, done, out, src)
-        if not done:
-            continue
         if prog == "tee" and not any(w.startswith("-") for w in words):
             for p in words[1:]:
-                add(where, p, cwd)
+                add(where, p, cwd, done)
         elif prog in ("cp", "gcp", "scp"):
             got = got or copy_targets(words, "qpCBv", ("-o",))
             if not got or (prog == "scp" and remote):
@@ -562,11 +560,11 @@ def writes(text, where, cwd, sure, out, src):
             if m:
                 to, base, dst = (m.group(2), m.group(1)), "~", m.group(3) or "~"
             if len(srcs) == 1 and not dst.endswith("/"):
-                add(to, dst, base)  # назначение — сам файл; если это папка, правило не сработает
+                add(to, dst, base, done)  # назначение — сам файл; если это папка, правило не сработает
             for s in srcs:
                 name = os.path.basename(s.split(":", 1)[-1] if prog == "scp" else s)
                 if name:
-                    add(to, dst.rstrip("/") + "/" + name, base)
+                    add(to, dst.rstrip("/") + "/" + name, base, done, named=False)
 
 
 def copied(key, src):
@@ -600,7 +598,7 @@ def same_file(a, b):
 
 
 def session_writes(data, names):
-    """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь): [id]}, {id: (начало, конец)} и
+    """Что писали прежние вызовы Bash и Write этой сессии и когда они шли: {(где, путь, полный ли): [id]}, {id: (начало, конец)} и
     {id: путь} для Write, Edit и NotebookEdit: они трогают один известный файл, а своим его делает только Write.
     Команды с ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена
     удаляемых файлов: остальные команды не разбираем."""
@@ -631,7 +629,7 @@ def session_writes(data, names):
                     began[b["id"]], single[b["id"]] = at, path
                     path = place(path, None, False)
                     if b["name"] == "Write" and path and os.path.basename(path) in names:
-                        found[b["id"]] = {((None, None), path)}
+                        found[b["id"]] = {((None, None), path, True)}
                 elif b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
                     began[b["id"]] = at
                     inp = b.get("input") or {}
@@ -643,7 +641,7 @@ def session_writes(data, names):
                     try:
                         paths, src = set(), set()
                         writes(strip_heredocs(cmd), (None, None), None, True, paths, src)
-                        found[b["id"]] = {k for k in paths if not copied(k, src)}
+                        found[b["id"]] = {k for k in paths if not copied(k[:2], src)}
                     except No:
                         pass
                 elif b.get("type") == "tool_result" and b.get("tool_use_id") in began:
@@ -813,9 +811,14 @@ def judge(data):
             running = {i for i, (a, z) in spans.items()
                        if a - CLOCK <= born <= z + CLOCK
                        and (i not in single or (strict and not where[0] and same_file(single[i], p)))}
-            return any(same((w, x)) and running <= set(ids)
-                       and any(i in running and changed <= spans[i][1] + CLOCK for i in ids)
-                       for (w, x), ids in files.items())
+            ids = {i for key, v in files.items() if same(key) for i in v}
+            whole = {i for key, v in files.items() if same(key) and key[2] for i in v}
+
+            def fits(some):
+                return any(i in running and changed <= spans[i][1] + CLOCK for i in some)
+
+            # полный путь в команде — параллельная команда не помеха, мешает только правка этого же файла инструментом
+            return (running <= ids and fits(ids)) or ({i for i in running if i in single} <= ids and fits(whole))
 
         for (host, ssh, cont, sudo), paths in groups.items():
             if host or cont:
