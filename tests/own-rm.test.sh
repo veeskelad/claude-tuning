@@ -52,6 +52,19 @@ said r9 'rm -f ~/work/new/looked.txt' 'PreToolUse:Bash hook error: Удален�
 said r10 'ls -l ~/work/new/looked.txt' ok
 said r11 'echo n > ~/work/new/before.txt' ok
 said r12 'rm -f ~/work/new/before.txt ~/work/old/notes.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
+# Отказ, где путь назван иначе: через cd, папкой, маской, скриптом. Потом на файл только посмотрели.
+G='PreToolUse:Bash hook error: Удаление не своего файла'
+mkdir -p "$H/work/new/lib" "$H/work/new/gen"
+for f in rel.txt masked.log scripted.txt human.txt sibling.txt lib/a.txt gen/a.txt; do echo n >"$H/work/new/$f"; done
+said h1 'echo n > ~/work/new/human.txt' ok
+said h2 'cd ~/work/new && rm -f rel.txt' "$G"
+said h3 'rm -rf ~/work/new/lib' "$G"
+said h4 'cd ~/work/new && rm -rf gen/' "$G"
+said h5 'rm -f ~/work/new/*.log' "$G"
+said h6 "python3 -c \"import os; os.remove(os.path.expanduser('~/work/new/scripted.txt'))\"" "$G"
+said h7 'rm -f ~/work/new/human.txt' "The user doesn't want to proceed with this tool use."
+said h8 'ls -l ~/work/new/rel.txt ~/work/new/lib/a.txt ~/work/new/gen/a.txt ~/work/new/masked.log ~/work/new/scripted.txt' ok
+said h9 'echo n > ~/work/new/sibling.txt' ok
 
 decision() {
   local out
@@ -90,6 +103,13 @@ check ask 'rm -f ~/work/new/found.txt' 'parallel find -delete'
 check ask 'rm -f ~/work/new/old_bash.txt' 'refused by Claude Code itself'
 check ask 'rm -f ~/work/new/looked.txt' 'refused, then only looked at'
 check allow 'rm -f ~/work/new/before.txt' 'named before a refusal caused by another file'
+check ask 'rm -f ~/work/new/rel.txt' 'refused by a relative path, then looked at'
+check ask 'rm -f ~/work/new/lib/a.txt' 'its folder was refused, then looked at'
+check ask 'rm -f ~/work/new/gen/a.txt' 'its folder was refused by a relative path'
+check ask 'rm -f ~/work/new/masked.log' 'refused by a mask, then looked at'
+check ask 'rm -f ~/work/new/scripted.txt' 'refused in a script, then looked at'
+check ask 'rm -f ~/work/new/human.txt' 'own file, but the user said no'
+check allow 'rm -f ~/work/new/sibling.txt' 'a refusal for a neighbour changes nothing'
 ln -s "$H/work/old/notes.txt" "$H/work/new/link"
 check ask 'rm -f ~/work/new/link' 'symlink'
 

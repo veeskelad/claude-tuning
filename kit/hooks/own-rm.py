@@ -21,6 +21,7 @@ xargs и find, ссылки, мелкие пути (/etc, ~/projects), служ�
 Модуль: walk(cmd) отдаёт простые команды с контекстом (хост, параметры ssh, контейнер, sudo), его берёт
 service-postcheck.py.
 """
+import fnmatch
 import json
 import os
 import re
@@ -197,22 +198,43 @@ def session_start(data):
     return b
 
 
-DELETES = re.compile(r"(?<![\w.-])(?:rm|unlink|rmdir)(?![\w.-])|\s-delete\b")
+# Команда или встроенный скрипт удаляет: те же формы, что DEL_RE в safety-guard.sh.
+DELETES = re.compile(r"(?<![\w-])(?:rm|unlink|rmdir|rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|Remove-Item)(?![\w-])"
+                     r"|\bos\.remove\b|\s-delete\b")
 
 
 def not_run(b):
-    """Ответ говорит, что вызов не запускался: отказ стража, человека или самого Claude Code."""
+    """Команда не запускалась: "human" — отказал человек, "guard" — страж или сам Claude Code; запускалась — ""."""
     c = b.get("content")
     if isinstance(c, list):
         c = "".join(x.get("text") or "" for x in c if isinstance(x, dict))
     c = c if isinstance(c, str) else ""
-    return bool(b.get("is_error")) and (not c.startswith("Exit code") or "Claude Code did not run this command" in c[:300])
+    if not b.get("is_error") or (c.startswith("Exit code") and "Claude Code did not run this command" not in c[:300]):
+        return ""
+    return "human" if c.startswith("The user doesn't want") else "guard"
+
+
+def aimed_at(p, command):
+    """Метила ли команда удаления в этот путь: назван он сам, его папка или маска над ними, полностью или после cd."""
+    targets, d = [], p.rstrip("/")
+    while d and os.path.basename(d) and d not in ("~", "$HOME", "${HOME}"):
+        targets.append(d)
+        d = os.path.dirname(d)
+    command = re.sub(r"(^|[\s;&|('\"])cd\s+[^\s;&|]+", r"\1", command)
+    for tok in re.split(r"[\s\"'`;&|()<>,]+", command):
+        tok = tok.rstrip("/")
+        if not tok or tok[0] == "-":
+            continue
+        full = tok[0] in "/~$"
+        if any(fnmatch.fnmatchcase(v, tok if full else "*/" + tok) for t in targets for v in variants(t)):
+            return True
+    return False
 
 
 def session_calls(data):
-    """Прежние вызовы инструментов этой сессии: [(текст, отклонённое ли это удаление)]. Прочие вызовы, которые не
-    запускались, и вызовы без ответа (текущий и соседние из того же сообщения) не в счёт."""
-    cur, calls, refused, answered = data.get("tool_use_id"), {}, set(), set()
+    """Прежние вызовы инструментов этой сессии: [(текст, команда, отказ)]. Отказ — "" или not_run() у команды удаления.
+    Прочие вызовы, которые не запускались, и вызовы без ответа (текущий и соседние из того же сообщения) не в счёт."""
+    cur, calls, refused, answered = data.get("tool_use_id"), {}, {}, set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for line in fh:
             if b'"tool_result"' in line:
@@ -229,10 +251,16 @@ def session_calls(data):
                 if b.get("type") == "tool_use" and b.get("id") != cur:
                     inp = b.get("input") or {}
                     calls.setdefault(b.get("id"), (json.dumps(inp, ensure_ascii=False).replace("\\/", "/"),
-                                                   bool(DELETES.search(str(inp.get("command") or "")))))
+                                                   str(inp.get("command") or "")))
                 elif b.get("type") == "tool_result" and not_run(b):
-                    refused.add(b.get("tool_use_id"))
-    return [(t, i in refused) for i, (t, deletes) in calls.items() if i in answered and (i not in refused or deletes)]
+                    refused[b.get("tool_use_id")] = not_run(b)
+    return [(t, cmd, refused.get(i, "")) for i, (t, cmd) in calls.items()
+            if i in answered and (i not in refused or DELETES.search(cmd))]
+
+
+def said_no(p, calls):
+    """Человек отказал в удалении этого пути: тогда не помогает и то, что файл записала сессия."""
+    return any(why == "human" and aimed_at(p, cmd) for _, cmd, why in calls)
 
 
 def variants(p):
@@ -264,11 +292,13 @@ def mentioned(p, calls):
         return any(mm.end() == len(text) or not (text[mm.end()].isalnum() or text[mm.end()] in "_-.")
                    for v in variants(c) for mm in re.finditer(re.escape(v), text))
 
+    if said_no(p, calls):
+        return []
     texts = []
-    for t, refused in calls:
-        if not refused:
+    for t, cmd, why in calls:
+        if not why:
             texts.append(t)
-        elif named(p, t):
+        elif aimed_at(p, cmd):
             break
     text = "\n".join(texts)
     hits = [c for c in cands if named(c, text)]
@@ -706,6 +736,8 @@ def judge(data):
         found = []
 
         def wrote(where, p, born, changed, home):
+            if said_no(p, calls):
+                return False
             if not found:  # разбор транскрипта — только если простого пути не нашлось
                 found.append(session_writes(data, names))
             files, spans = found[0]
