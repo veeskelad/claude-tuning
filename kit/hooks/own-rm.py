@@ -400,11 +400,11 @@ def copy_targets(words, bool_flags, value_flags=()):
     return (args[:-1], args[-1]) if len(args) > 1 else None
 
 
-def writes(text, where, cwd, sure, out):
+def writes(text, where, cwd, sure, out, src):
     """Дописывает в out (где, путь) для файлов, которые пишет команда. where — (сервер, пользователь).
     Считаются `>`, tee, cp и scp, только файлы: время папки ничего не говорит о том, что в ней. Есть в команде mv, rsync,
     sed -i и подобные (REPLACES) — не считается ничего: они могут заменить старый файл новым, и время его создания тоже
-    попадёт в окно команды."""
+    попадёт в окно команды. В src — что команда копировала: такая копия могла вернуться на место с прежними данными."""
     cmds = parse(text)
     if any(op in ("||", "&") for op, _, _ in cmds) or REPLACES.search(text):
         raise No("часть команды могла не выполниться или заменить файл")
@@ -441,6 +441,11 @@ def writes(text, where, cwd, sure, out):
             got = copy_targets(words, "pv")
             if not got:
                 raise No("неясно, что скопировано")  # -r, -a: внутри папки мог быть и этот файл
+            if any(ch in p for p in got[0] for ch in "*?[{$"):
+                raise No("копия по маске")
+            src.update((where[0], place(p, cwd, remote), os.path.basename(p.rstrip("/"))) for p in got[0])
+        elif outs or (n + 1 < len(cmds) and cmds[n + 1][0] == "|"):  # cat a > копия, cat a | tee копия
+            src.update((where[0], place(p, cwd, remote), os.path.basename(p.rstrip("/"))) for p in words[1:])
         if prog == "ssh":
             i = 1
             while i < len(words) and words[i].startswith("-"):
@@ -448,11 +453,11 @@ def writes(text, where, cwd, sure, out):
             if remote or i + 1 >= len(words) or not neutral_ssh(words[1:i]) or words[i + 1].startswith("-"):
                 raise No("неясно, что и где выполнил ssh")
             user, _, host = words[i].rpartition("@")
-            writes(" ".join(words[i + 1:]), (host, user or None), "~", done, out)
+            writes(" ".join(words[i + 1:]), (host, user or None), "~", done, out, src)
         elif prog in ("bash", "sh", "zsh", "dash"):
             if len(words) != 3 or words[1] != "-c" or sudo:
                 raise No("неясно, что выполнила оболочка")  # bash -s <<EOF, bash x.sh
-            writes(words[2], where, cwd, done, out)
+            writes(words[2], where, cwd, done, out, src)
         if not done:
             continue
         if prog == "tee" and not any(w.startswith("-") for w in words):
@@ -475,6 +480,16 @@ def writes(text, where, cwd, sure, out):
                     add(to, dst.rstrip("/") + "/" + name, base)
 
 
+def copied(key, src):
+    """Есть ли файл (где, путь) среди источников копий. Путь источника неизвестен — сравниваем имя."""
+    (host, _), path = key
+    for h, full, name in src:
+        if h == host and (full == path if full and full.startswith("~") == path.startswith("~")
+                          else name == os.path.basename(path)):
+            return True
+    return False
+
+
 def stamp(line):
     """Время записи транскрипта в секундах или None."""
     try:
@@ -485,14 +500,14 @@ def stamp(line):
 
 def session_writes(data, names):
     """Что писали прежние команды Bash этой сессии и когда они шли: {(где, путь): [id]} и {id: (начало, конец)}. Команды с
-    ошибкой в ответе и фоновые в первое не входят. names — имена удаляемых файлов: остальные команды не разбираем."""
-    cur, began, spans, found, out = data.get("tool_use_id"), {}, {}, {}, {}
+    ошибкой в ответе и фоновые в первое не входят; фоновая идёт, пока о её конце нет уведомления. names — имена удаляемых файлов: остальные команды не разбираем."""
+    cur, began, spans, found, out, back = data.get("tool_use_id"), {}, {}, {}, {}, set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for raw in fh:
             if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
                 continue
             use = b'"tool_use"' in raw and b'"Bash"' in raw
-            if not use and not (b'"tool_result"' in raw and any(c.encode() in raw for c in began)):
+            if not use and not ((b'"tool_result"' in raw or b"<tool-use-id>" in raw) and any(c.encode() in raw for c in began)):
                 continue
             try:
                 line = json.loads(raw)
@@ -501,29 +516,37 @@ def session_writes(data, names):
             at, blocks = stamp(line), (line.get("message") or {}).get("content") or []
             if at is None:
                 continue
+            for i in {i for i in back if f"<tool-use-id>{i}<".encode() in raw}:
+                back.discard(i)
+                spans[i] = (began.pop(i), at)
             for b in blocks if isinstance(blocks, list) else []:
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur:
                     began[b["id"]] = at
                     inp = b.get("input") or {}
+                    if inp.get("run_in_background"):
+                        back.add(b["id"])
                     cmd = inp.get("command") or ""
                     if inp.get("run_in_background") or not any(n in cmd for n in names):
                         continue
                     try:
-                        paths = set()
-                        writes(strip_heredocs(cmd), (None, None), None, True, paths)
-                        found[b["id"]] = paths
+                        paths, src = set(), set()
+                        writes(strip_heredocs(cmd), (None, None), None, True, paths, src)
+                        found[b["id"]] = {k for k in paths if not copied(k, src)}
                     except No:
                         pass
                 elif b.get("type") == "tool_result" and b.get("tool_use_id") in began:
-                    i = b["tool_use_id"]
+                    i, res = b["tool_use_id"], line.get("toolUseResult")
+                    if i in back or (isinstance(res, dict) and res.get("backgroundTaskId")):
+                        back.add(i)
+                        continue
                     spans[i] = (began.pop(i), at)
-                    res = line.get("toolUseResult")
                     if b.get("is_error") or not isinstance(res, dict) or any(res.get(k) for k in NOT_DONE):
                         continue
                     for key in found.get(i, ()):
                         out.setdefault(key, []).append(i)
+    spans.update((i, (a, float("inf"))) for i, a in began.items())
     return out, spans
 
 

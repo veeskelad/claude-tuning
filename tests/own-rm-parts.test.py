@@ -62,6 +62,8 @@ def verdict(prev, cmd, births, home):
             {"type": "tool_use", "id": f"call{i}", "name": tool, "input": inp}]}}, ensure_ascii=False) + "\n")
         f.write(json.dumps({"timestamp": iso(ran[1]), "toolUseResult": dict({"stdout": ""}, **extra), "message": {"content": [
             {"type": "tool_result", "tool_use_id": f"call{i}", "is_error": err, "content": ""}]}}) + "\n")
+        if len(ran) > 2:  # уведомление о конце фоновой команды
+            f.write(json.dumps({"timestamp": iso(ran[2]), "message": {"content": f"<tool-use-id>call{i}</tool-use-id>"}}) + "\n")
     f.flush()
     path = m.os.path
     saved = (m.subprocess.run, m.session_start, m.birth_local, m.git_clean, path.lexists, path.islink, path.isdir, path.isfile)
@@ -213,7 +215,7 @@ check("ask", "cd ~/work/case && cp out.example out.txt", RM_O, {O: (NEW, LATE)},
 check("ask", "ssh srv 'cd /srv/app/data && cp a.example a.txt'", RM_D, {D: (NEW, LATE)}, "то же на сервере")
 BAK = "cd ~/work/case && cp out.txt out.txt.bak && cp /srv/x/new out.txt"
 check("ok", BAK, RM_O + ".bak", {O + ".bak": NEW}, "своя копия удаляется")
-check("ok", BAK, RM_O, {O: NEW}, "после замены файл не трогали")
+check("ask", BAK, RM_O, {O: NEW}, "та же команда сделала копию этого файла")
 for name, back in (("mv", "mv out.txt.bak out.txt"), ("маска", "mv *.bak x"), ("gmv", "gmv out.txt.bak out.txt"), ("скрипт", "bash restore.sh")):
     check("ask", [BAK, At("cd ~/work/case && " + back, LATER)], RM_O, {O: (NEW, LATE)}, f"вернули прежний файл: {name}")
 check("ask", "cd ~/work && cp -r case case.bak && cd ~/work/case && echo 1 > out.txt", RM_O, {O: NEW}, "копия всей папки")
@@ -224,6 +226,24 @@ check("ask", ["cd ~/work/case && git pull", CP], RM_O, {O: NEW}, "git сосед
 check("ok", [CP, At("cd ~/work/case && ls", LATER)], RM_O, {O: NEW}, "другой вызов позже")
 check("ok", [CP, At(RM_O, LATER)], RM_O, {O: NEW}, "прежняя попытка удаления не мешает")
 check("ok", "cd ~/work/case && cp /srv/src/out.txt ./ && cat out.txt", RM_O, {O: NEW}, "источник с тем же именем из другой папки")
+
+W = "cd ~/work && mkdir case.bak && "
+N = " && cp ~/new/out.txt case/out.txt"
+check("ask", [W + "cp case/*.txt case.bak/" + N, At("cd ~/work && mv case.bak case", LATER)], RM_O, {O: NEW}, "копия по маске, вернули папку")
+check("ask", [W + "cp case/out.txt case.bak/" + N, At("cd ~/work && mv case.bak case", LATER)], RM_O, {O: NEW}, "копия файла, вернули папку")
+check("ok", W + "cp /srv/a/b.txt case.bak/" + N, RM_O, {O: NEW}, "копировали другой файл")
+K = " && echo 1 > out.txt && python3 ../apply.py"
+check("ask", "cd ~/work/case && cp out.txt keep" + K, RM_O, {O: NEW}, "программа могла вернуть копию")
+check("ask", "cd ~/work/case && cat out.txt > keep" + K, RM_O, {O: NEW}, "то же, копия через cat")
+check("ask", "cd ~/work/case && cat out.txt | tee keep" + K, RM_O, {O: NEW}, "то же, копия через tee")
+check("ask", f"ssh srv 'cd /home/{USER}/app/x && cp a.txt keep' && scp a.txt srv:app/x/", "ssh srv rm -f ~/app/x/a.txt", {"~/app/x/a.txt": NEW},
+      "копия на сервере, путь через /home")
+BG = ("Bash", {"command": "bash bg.sh", "run_in_background": True}, False)
+BT = ("Bash", {"command": "bash bg.sh"}, False, {"backgroundTaskId": "b1"})
+for name, c in (("фоновая", BG), ("ушла в фон сама", BT)):
+    check("ask", [At(c, (START + 5, START + 6)), CP], RM_O, {O: NEW}, f"{name}, ещё идёт")
+    check("ask", [At(c, (START + 5, START + 6, START + 55)), CP], RM_O, {O: NEW}, f"{name}, кончилась позже записи")
+    check("ok", [At(c, (START + 5, START + 6, START + 20)), CP], RM_O, {O: NEW}, f"{name}, кончилась раньше")
 
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)
