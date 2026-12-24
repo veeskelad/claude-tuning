@@ -30,6 +30,18 @@ echo n >"$H/work/new/build/sub/a.txt"
 for c in 'mkdir -p ~/work/new/build && echo n > ~/work/new/out.txt' 'cat ~/work/old/notes.txt'; do
   jq -cn --arg c "$c" '{message:{content:[{type:"tool_use",id:"t0",name:"Bash",input:{command:$c}}]}}' >>"$TR"
 done
+# Вызовы, которые не запускались, путь не называют: отказ стража, отказ человека, соседний rm без ответа.
+said() { # id, команда, текст ошибки или пусто
+  jq -cn --arg i "$1" --arg c "$2" '{message:{content:[{type:"tool_use",id:$i,name:"Bash",input:{command:$c}}]}}' >>"$TR"
+  [ -z "$3" ] || jq -cn --arg i "$1" --arg e "$3" '{message:{content:[{type:"tool_result",tool_use_id:$i,is_error:true,content:$e}]}}' >>"$TR"
+}
+for f in refused denied pending failed mixed; do echo n >"$H/work/new/$f.txt"; done
+said r1 'rm -f ~/work/new/refused.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
+said r2 'rm -f ~/work/new/denied.txt' "The user doesn't want to proceed with this tool use."
+said r3 'rm -f ~/work/new/pending.txt' ''
+said r4 'echo n > ~/work/new/failed.txt; false' 'Exit code 1'
+said r5 'rm -f ~/work/new/mixed.txt' 'PreToolUse:Bash hook error: Удаление не своего файла'
+said r6 'echo n > ~/work/new/mixed.txt; false' 'Exit code 1'
 
 decision() {
   local out
@@ -58,6 +70,11 @@ check ask 'rm -rf ~/work/new/../old' 'path with ..'
 check ask 'rm -f "$(echo ~/work/new/out.txt)"' 'substitution'
 check ask 'find ~/work/new -name "*.txt" -delete; rm -f ~/work/new/out.txt' 'find deletes by list'
 check ask 'rm -rf ~/work' 'folder created before the session'
+check ask 'rm -f ~/work/new/refused.txt' 'repeat of a deletion the guard refused'
+check ask 'rm -f ~/work/new/denied.txt' 'repeat of a deletion the user denied'
+check ask 'rm -f ~/work/new/pending.txt' 'named only by a parallel rm that has no answer yet'
+check allow 'rm -f ~/work/new/failed.txt' 'named by a command that ran and failed'
+check allow 'rm -f ~/work/new/mixed.txt' 'refused once, but another command that ran named it'
 ln -s "$H/work/old/notes.txt" "$H/work/new/link"
 check ask 'rm -f ~/work/new/link' 'symlink'
 

@@ -197,25 +197,42 @@ def session_start(data):
     return b
 
 
+def answer(b):
+    """Текст ответа инструмента."""
+    c = b.get("content")
+    if isinstance(c, list):
+        c = "".join(x.get("text") or "" for x in c if isinstance(x, dict))
+    return c if isinstance(c, str) else ""
+
+
 def session_text(data):
-    """Тексты прежних вызовов инструментов этой сессии, без текущего."""
+    """Тексты прежних вызовов инструментов этой сессии, без текущего и без тех, что не запускались: иначе отклонённый rm
+    сам назвал бы путь, и его повтор прошёл бы. Не запускался — ответ с ошибкой, но без кода выхода. rm без ответа тоже
+    не в счёт: это соседний вызов из того же сообщения."""
     tr, cur = data.get("transcript_path") or "", data.get("tool_use_id")
     cmd = (data.get("tool_input") or {}).get("command") or ""
-    out = []
+    out, refused, answered = [], set(), set()
     with open(tr, "rb") as fh:
         for line in fh:
-            if b'"tool_use"' not in line:
+            if b'"tool_result"' in line:
+                answered.update(x.decode() for x in re.findall(rb'"tool_use_id":\s*"([^"]+)"', line))
+            if b'"tool_use"' not in line and not re.search(rb'"is_error":\s*true', line):
                 continue
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
             for b in (d.get("message") or {}).get("content") or []:
-                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") != cur:
-                    out.append(json.dumps(b.get("input"), ensure_ascii=False))
-    if not cur and out and cmd and json.dumps({"command": cmd}, ensure_ascii=False)[1:-1] in out[-1]:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use" and b.get("id") != cur:
+                    out.append((b.get("id"), json.dumps(b.get("input"), ensure_ascii=False)))
+                elif b.get("type") == "tool_result" and b.get("is_error") and not answer(b).startswith("Exit code"):
+                    refused.add(b.get("tool_use_id"))
+    if not cur and out and cmd and json.dumps({"command": cmd}, ensure_ascii=False)[1:-1] in out[-1][1]:
         out.pop()  # id нет во входе: последний вызов и есть текущий
-    return "\n".join(out).replace("\\/", "/")
+    ran = [t for i, t in out if i not in refused and (i in answered or not re.search(r"(?<![\w.-])rm(?![\w.-])", t))]
+    return "\n".join(ran).replace("\\/", "/")
 
 
 def variants(p):
