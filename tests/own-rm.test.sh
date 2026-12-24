@@ -165,6 +165,16 @@ one ask 'refused by the permission mode' 'rm -f ~/work/new/unclean.txt' 'Permiss
 ESC="The user doesn't want to take this action right now. STOP what you are doing"
 one ask 'the user stopped rm' 'rm -f ~/work/new/unclean.txt' "$ESC"
 one ask 'git clean with global flags' 'git -C ~/work/new clean -fdx' "The user doesn't want to proceed with this tool use."
+RUN="The user doesn't want to proceed with this tool use. Correction to the text above: this call was stopped while running, not refused before it ran."
+one allow 'a chain with rm stopped while running' 'rm -rf ~/work/new/dist && yarn build' "$RUN"
+one allow 'temp folder in a variable' 'D=/private/tmp/x/gist; rm -rf $D; mkdir -p "$D" && gh gist create' "The user doesn't want to proceed with this tool use."
+one allow 'mktemp folder in a variable' 'D=$(mktemp -d); yarn build; rm -rf "$D"' "The user doesn't want to proceed with this tool use."
+one allow 'refused for another reason' 'rm -rf ~/work/new/dist; gh gist create a' 'Permission for this command was denied by a built-in rule. Reason: Sensitive Information Leakage'
+one ask 'refused because of the deletion' 'rm -rf ~/work/new/dist' 'Permission for this command was denied by a built-in rule. Reason: Irreversible Local Destruction'
+one allow 'a deletion word in grep next to python' 'python3 tests/x.py && grep -n os.remove kit' "$ESC"
+one allow 'a deletion word in a heredoc string' "python3 - <<'E'
+s = 'rmtree'
+E" "$ESC"
 one allow 'the user stopped a script' 'bash tests/run.sh' "$ESC"
 one allow 'the user refused a heredoc edit' "python3 - <<'E'
 p = 'auto.test.ts'
@@ -190,6 +200,9 @@ alone() { # ждём, имя, команда, ответ: файл назван 
   check "$1" 'rm -f ~/work/new/unclean.txt' "$2"
 }
 alone allow 'written by a command the user stopped' 'echo 1 > ~/work/new/unclean.txt; sleep 99' "$ESC"
+alone allow 'written by a command stopped while running' 'python3 gen.py --out ~/work/new/unclean.txt' "$RUN"
+alone allow 'cut command with a deletion word in grep' 'python3 gen.py --out ~/work/new/unclean.txt; grep -n rmtree src' '[Tool call interrupted: the session'
+alone ask 'only an rm stopped while running named it' 'rm -f ~/work/new/unclean.txt' "$RUN"
 alone allow 'written in a cut chain after rm' 'rm -rf ~/work/new/out; python3 gen.py --out ~/work/new/unclean.txt' '[Tool call interrupted: the session'
 alone ask 'only the cut rm named it' 'mkdir -p ~/work/new/gen2; rm -f ~/work/new/unclean.txt' '[Tool call interrupted: the session'
 alone ask 'only a cut find named it' 'find ~/work/new/unclean.txt -delete; true' '[Tool call interrupted: the session'

@@ -199,7 +199,12 @@ def session_start(data):
 
 
 # Команда или встроенный скрипт удаляет: те же формы, что DEL_RE в safety-guard.sh.
-CODE_DELETES = re.compile(r"\b(?:rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|os\.(?:remove|unlink|rmdir))\b")
+CODE_DELETES = re.compile(r"\b(?:rmtree|removedirs|send2trash|rmSync|unlinkSync|rmdirSync|os\.(?:remove|unlink|rmdir))\s*\("
+                          r"|\.unlink\(|\bfs\.(?:promises\.)?rm\(")
+TEMP_VAR = re.compile(r"(?:^|[\s;&|(])(\w+)=(\"?(?:/private)?/tmp/[^\s;&|\"$]*\"?|\"?\$\(mktemp[^)]*\)\"?)")
+# Отказ с причиной: об удалении ли он, видно по ней.
+WITH_REASON = re.compile(r"Permission for this (?:command|action) was denied")
+ABOUT_DELETE = re.compile(r"delet|remov|destr|irrevers|wip|удал|стира", re.I)
 INTERPRETER = re.compile(r"^(?:python[\d.]*|node|perl|ruby)$")
 # Удаляющая часть команды: от неё до конца простой команды. Нужна, где разбор не удался или команду прервали.
 DELETE_PART = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:rm|unlink|rmdir)\s[^;&|\n]*|\bfind\s[^;&|\n]*(?:-delete|\brm)\b[^;&|\n]*"
@@ -219,11 +224,13 @@ def answer(b):
 
 
 def not_run(b):
-    """Кто не дал вызову выполниться: "human" — человек, "guard" — страж, "mode" — режим разрешений, "esc" и "cut" —
-    вызов прервал человек или конец сессии, и он мог выполниться, "error" — прочая ошибка без кода выхода. Запускался — пусто."""
+    """Кто не дал вызову выполниться: "human" — человек, "guard" — страж, "mode" — режим разрешений, "esc" — человек
+    остановил, "cut" — вызов прерван на ходу; эти два могли выполниться, "error" — прочая ошибка без кода выхода. Запускался — пусто."""
     c = answer(b)
     if not b.get("is_error") or (c.startswith("Exit code") and "Claude Code did not run this command" not in c[:300]):
         return ""
+    if "stopped while running, not refused before it ran" in c:
+        return "cut"
     for start, who in (("The user doesn't want to take this action right now", "esc"), ("The user doesn't want", "human"),
                        ("[Request interrupted", "esc"), ("[Tool call interrupted", "cut"),
                        ("PreToolUse", "guard"), ("Permission", "mode")):
@@ -234,6 +241,8 @@ def not_run(b):
 
 def deletes(cmd):
     """Удаляет ли команда что-то кроме временных файлов. Слово в кавычках, как в сообщении коммита, не считается."""
+    for name, _ in TEMP_VAR.findall(cmd):
+        cmd = re.sub(r"\$(?:%s\b|\{%s\})" % (name, name), "/tmp/x", cmd)
     try:
         for words, _ in walk(strip_heredocs(cmd)):
             prog, rest = os.path.basename(words[0]), words[1:]
@@ -246,7 +255,7 @@ def deletes(cmd):
                     rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
                 if rest[:1] == ["clean"] or rest[:2] == ["worktree", "remove"]:
                     return True
-            if INTERPRETER.match(prog) and CODE_DELETES.search(cmd):
+            if INTERPRETER.match(prog) and CODE_DELETES.search(" ".join(rest) if "<<" not in cmd else cmd):
                 return True
         return False
     except No:
@@ -257,7 +266,9 @@ def refusal(why, said, cmd):
     """Отказали ли именно в удалении файлов. Обрыв сессии, «нет» на push или отказ показать ключ — не об этом."""
     if why == "guard":
         return bool(REFUSED.search(said) or (REFUSED_GIT.search(said) and deletes(cmd)))
-    return why in ("human", "esc", "mode") and (deletes(cmd) or (why == "mode" and bool(REFUSED.search(said))))
+    if why == "mode":
+        return bool(REFUSED.search(said)) or (deletes(cmd) and bool(not WITH_REASON.match(said) or ABOUT_DELETE.search(said)))
+    return why in ("human", "esc") and deletes(cmd)
 
 
 def session_text(data):
