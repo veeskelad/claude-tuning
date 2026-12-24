@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 K = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USER = os.path.basename(os.path.expanduser("~"))
@@ -31,42 +32,53 @@ def iso(sec):
     return datetime.fromtimestamp(sec, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+class At(tuple):
+    """Прежний вызов и когда он шёл; по умолчанию RAN."""
+    def __new__(cls, call, ran=RAN):
+        return super().__new__(cls, (call, ran))
+
+
 def verdict(prev, cmd, births, home):
     """prev — прежние вызовы: команда Bash или (инструмент, вход, ошибка ли в ответе, поля ответа). births: путь -> время создания;
     путь с `/` на конце — папка, нет пути — нет файла. home — домашняя папка на сервере."""
     kinds = {p.rstrip("/"): "directory" if p.endswith("/") else "regular file" for p in births}
-    births = {p.rstrip("/"): b for p, b in births.items()}
+    # значение — время создания или (создание, изменение); без второго файл не меняли
+    births = {p.rstrip("/"): b if isinstance(b, tuple) else (b, b) for p, b in births.items()}
 
     def fake_run(argv, **kw):
         words = m.shlex.split(argv[-1])
         words = words[2:] if words[0] == "sudo" else words
         words = words[3:] if words[0] == "docker" else words
         paths = [w.replace("$HOME", "~") for w in words[5:]]
-        out = f"@{home}\n" + "".join(f"@{births[p]}|{kinds[p]}\n" if p in births else "@-\n" for p in paths)
+        out = f"@{home}\n" + "".join(f"@{births[p][0]}|{kinds[p]}|{births[p][1]}\n" if p in births else "@-\n" for p in paths)
         return m.subprocess.CompletedProcess(argv, 0, out, "")
 
     local = {m.norm(p): p for p in births}
     f = tempfile.NamedTemporaryFile("w")  # исчезает сам при закрытии
-    for i, c in enumerate(prev):
+    prev = [c if isinstance(c, At) else At(c) for c in prev]
+    for i, (c, ran) in enumerate(prev):
         tool, inp, err, extra = ("Bash", {"command": c}, False, {}) if isinstance(c, str) else (*c, {})[:4]
-        f.write(json.dumps({"timestamp": iso(RAN[0]), "message": {"content": [
+        f.write(json.dumps({"timestamp": iso(ran[0]), "message": {"content": [
             {"type": "tool_use", "id": f"call{i}", "name": tool, "input": inp}]}}, ensure_ascii=False) + "\n")
-        f.write(json.dumps({"timestamp": iso(RAN[1]), "toolUseResult": dict({"stdout": ""}, **extra), "message": {"content": [
+        f.write(json.dumps({"timestamp": iso(ran[1]), "toolUseResult": dict({"stdout": ""}, **extra), "message": {"content": [
             {"type": "tool_result", "tool_use_id": f"call{i}", "is_error": err, "content": ""}]}}) + "\n")
     f.flush()
     path = m.os.path
     saved = (m.subprocess.run, m.session_start, m.birth_local, m.git_clean, path.lexists, path.islink, path.isdir, path.isfile)
     m.subprocess.run, m.session_start, m.git_clean = fake_run, lambda d: START, lambda p: False
-    m.birth_local = lambda p: births[local[p]] if p in local else OLD
+    m.birth_local = lambda p: births[local[p]][0] if p in local else OLD
     path.lexists, path.islink = lambda p: p in local, lambda p: False
     path.isdir = lambda p: p in local and kinds[local[p]] == "directory"
     path.isfile = lambda p: p in local and kinds[local[p]] != "directory"
+    real = m.os.stat
+    m.os.stat = lambda p, *a, **k: SimpleNamespace(st_ctime=births[local[p]][1]) if p in local else real(p, *a, **k)
     try:
         m.judge({"tool_input": {"command": cmd}, "tool_use_id": "now", "transcript_path": f.name})
         return "ok"
     except m.No:
         return "ask"
     finally:
+        m.os.stat = real
         (m.subprocess.run, m.session_start, m.birth_local, m.git_clean, path.lexists, path.islink, path.isdir, path.isfile) = saved
         f.close()
 
@@ -195,31 +207,22 @@ check("ask", "scp a.txt srv:app/x/", "ssh srv \"sudo bash -c 'rm -f ~/app/x/a.tx
 check("ok", "scp a.txt srv:/srv/app/data/", f"ssh srv \"sudo bash -c 'rm -f {D}'\"", {D: NEW}, "полный путь под sudo bash -c")
 check("ask", "scp a.txt srv:/srv/app/data/", f"sudo ssh srv rm -f {D}", {D: NEW}, "sudo ssh: вход по настройкам root")
 
-# откат из копии: mv сохраняет время создания копии, а внутри файла — прежнее содержимое
+# файл изменился после записи: дописали на месте или вернули из копии
+LATER = (START + 80, START + 82)
+check("ask", "cd ~/work/case && cp out.example out.txt", RM_O, {O: (NEW, LATE)}, "в свой файл потом вписали чужое")
+check("ask", "ssh srv 'cd /srv/app/data && cp a.example a.txt'", RM_D, {D: (NEW, LATE)}, "то же на сервере")
 BAK = "cd ~/work/case && cp out.txt out.txt.bak && cp /srv/x/new out.txt"
 check("ok", BAK, RM_O + ".bak", {O + ".bak": NEW}, "своя копия удаляется")
-check("ask", [BAK, "cd ~/work/case && mv out.txt.bak out.txt"], RM_O, {O: NEW}, "вернули прежний файл из копии")
-check("ask", [BAK, ("Bash", {"command": "cd ~/work/case && mv out.txt.bak out.txt; false"}, True)], RM_O, {O: NEW}, "то же, команда с ошибкой")
-check("ok", [CP, "cat > /tmp/n <<'EOF'\nmv out.txt куда-то\nEOF"], RM_O, {O: NEW}, "mv только в тексте")
-check("ok", [CP, RM_O], RM_O, {O: NEW}, "прежняя попытка удаления не мешает")
-
-# пятое ревью: копию вернули способом, который по тексту не узнать. Довод снимает сама копия
-MV = "cd ~/work/case && "
-for name, back in (("маска", MV + "mv *.bak x"), ("gmv", MV + "gmv out.txt.bak out.txt"), ("скрипт", "bash restore.sh")):
-    check("ask", [BAK, back], RM_O, {O: NEW}, f"копия и откат: {name}")
-check("ask", "cd ~/work/case && mkdir bak && cp out.txt bak/ && cp /srv/x/new out.txt", RM_O, {O: NEW}, "копия в папку")
+check("ok", BAK, RM_O, {O: NEW}, "после замены файл не трогали")
+for name, back in (("mv", "mv out.txt.bak out.txt"), ("маска", "mv *.bak x"), ("gmv", "gmv out.txt.bak out.txt"), ("скрипт", "bash restore.sh")):
+    check("ask", [BAK, At("cd ~/work/case && " + back, LATER)], RM_O, {O: (NEW, LATE)}, f"вернули прежний файл: {name}")
 check("ask", "cd ~/work && cp -r case case.bak && cd ~/work/case && echo 1 > out.txt", RM_O, {O: NEW}, "копия всей папки")
-check("ask", "cd ~/work/case && cp *.txt /srv/b/ && echo 1 > out.txt", RM_O, {O: NEW}, "копия по маске")
-check("ask", "cd ~/work/case && cat out.txt > keep && echo 1 > out.txt", RM_O, {O: NEW}, "копия через cat")
-check("ask", "cd ~/work/case && cat out.txt | tee keep && echo 1 > out.txt", RM_O, {O: NEW}, "копия через tee")
-check("ask", ["cd ~/work/case && cp out.txt keep", CP], RM_O, {O: NEW}, "копия соседним вызовом")
-check("ask", [("Bash", {"command": "cd ~/work/case && cp out.txt keep; false"}, True), CP], RM_O, {O: NEW}, "копия в команде с ошибкой")
-check("ask", ["for f in out.txt; do cp $f keep; done", CP], RM_O, {O: NEW}, "копия в цикле")
-check("ask", "ssh srv 'cd /srv/app/data && cp a.txt a.txt.bak' && scp a.txt srv:/srv/app/data/", RM_D, {D: NEW}, "копия на сервере")
-check("ask", f"ssh srv 'cd /home/{USER}/app/x && cp a.txt /srv/b/k' && scp a.txt srv:app/x/", "ssh srv rm -f ~/app/x/a.txt", {"~/app/x/a.txt": NEW},
-      "копия на сервере, путь через /home")
 check("ask", "cd ~/work/case; echo 1 > out.txt; bash restore.sh; echo ok", RM_O, {O: NEW}, "неизвестный скрипт после записи")
-check("ok", "cp a.txt /srv/b/ && scp a.txt srv:/srv/app/data/", RM_D, {D: NEW}, "копия здесь не мешает файлу на сервере")
+# в тот же момент шёл другой вызов: чей файл, неясно
+check("ask", ["cp -r ~/work/case ~/work/case.bak", CP], RM_O, {O: NEW}, "копия папки соседним вызовом")
+check("ask", ["cd ~/work/case && git pull", CP], RM_O, {O: NEW}, "git соседним вызовом")
+check("ok", [CP, At("cd ~/work/case && ls", LATER)], RM_O, {O: NEW}, "другой вызов позже")
+check("ok", [CP, At(RM_O, LATER)], RM_O, {O: NEW}, "прежняя попытка удаления не мешает")
 check("ok", "cd ~/work/case && cp /srv/src/out.txt ./ && cat out.txt", RM_O, {O: NEW}, "источник с тем же именем из другой папки")
 
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
