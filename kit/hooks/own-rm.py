@@ -11,8 +11,8 @@ stdin — JSON PreToolUse. stdout — `ok`, если каждый `rm` в ком
     sudo), в контейнере — через docker exec. `cp -p` время создания не сохраняет;
   * на этой машине ещё файл, который лежит в git без правок: его вернёт git checkout.
 Свой и файл, который прежняя команда Bash этой сессии записала сама, хотя полного пути в ней не было: `scp a.timer
-srv:.config/systemd/user/`, `cd ~/x/y && cat > a.txt` (функция writes). Команда должна закончиться без ошибки, сервер и
-пользователь — совпасть, время создания проверяется так же. Чего разбор не понял, то не доказательство.
+srv:.config/systemd/user/`, `cd ~/x/y && cat > a.txt` (функция writes). Файл должен быть создан, пока эта команда шла,
+она — закончиться без ошибки, сервер и пользователь — совпасть. Чего разбор не понял, то не доказательство.
 `rm` может стоять в цепочке, после `ssh <хост>`, `sudo`, `docker exec <контейнер>`, `bash -c`.
 Не своё и тогда вопрос, как раньше: маски, `..`, `$`, относительный путь, подстановки `$(…)` и `…`, heredoc,
 xargs и find, ссылки, мелкие пути (/etc, ~/projects), служебное (.ssh, .git, sudoers, netplan, данные баз),
@@ -27,6 +27,7 @@ import re
 import shlex
 import subprocess
 import sys
+from datetime import datetime
 
 HOME = os.path.expanduser("~")
 OPS = {";", "&&", "||", "|", "&", "(", ")", "|&", ";;"}
@@ -250,8 +251,12 @@ def mentioned(p, text):
 
 
 # --- Что сессия записала сама: разбор прежних команд Bash, а не поиск слов в тексте ---
-HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
+# Главное доказательство — время: файл создан, пока шла команда, которая его пишет (session_writes, CLOCK). Разбор текста
+# только говорит, какие пути команда пишет.
+CLOCK = 2  # запас в секундах на округление и расхождение часов с сервером
+HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2")
 KEYWORDS = {"for", "if", "while", "until", "case", "select", "function", "do", "then", "else", "{", "}", "!", "[["}
+UNSURE = {"exit", "return", "exec", "kill", "eval", "source", ".", "pushd", "popd", "export", "alias", "trap", "set"}
 NEUTRAL_SSH_O = re.compile(r"^(BatchMode|ConnectTimeout|ServerAliveInterval|LogLevel)=", re.I)
 
 
@@ -260,11 +265,11 @@ def strip_heredocs(cmd):
     out, lines, i = [], cmd.split("\n"), 0
     while i < len(lines):
         line = lines[i]
-        tags = [m.group(2) for m in HEREDOC.finditer(line)]
+        tags = [(m.group(1), m.group(3)) for m in HEREDOC.finditer(line)]
         out.append(HEREDOC.sub(" ", line))
         i += 1
-        for tag in tags:
-            while i < len(lines) and lines[i].strip("\t") != tag:
+        for dash, tag in tags:
+            while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != tag:
                 i += 1
             if i >= len(lines):
                 raise No("heredoc без конца")
@@ -275,6 +280,7 @@ def strip_heredocs(cmd):
 def parse(text):
     """[(операция перед командой, слова, цели `>`)]. Всё, что нельзя прочитать однозначно, — No."""
     text = text.replace("\\\n", " ")
+    text = re.sub(r"(^|[\s;&|(])\d+(?=[<>])", r"\1", text)  # `2>`: номер вплотную к знаку, `echo 1 >` — слово
     if "<<" in text or re.search(r"(['\"])\s*[<>&|;()]+\s*\1|\\[<>&|;()]", text):
         raise No("не разобрал перенаправления")
     lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
@@ -295,8 +301,6 @@ def parse(text):
             elif t != ";":  # перенос строки после && ничего не меняет
                 raise No("не разобрал операторы")
         elif REDIR.match(t) or t == ">|":
-            if words and words[-1].isdigit():  # 2>&1
-                words.pop()
             if i >= len(toks):
                 raise No("перенаправление без цели")
             if t in (">", "&>", ">|"):
@@ -308,8 +312,8 @@ def parse(text):
             words.append(t)
     if words or outs or op in ("&", "|", "||"):  # `cp a b &`: хвостовой & отдельной пустой командой
         cmds.append((op, words, outs))
-    if any(c[1] and c[1][0] in ("exit", "return", "exec", "kill") for c in cmds):
-        raise No("дальше команда могла не выполниться")
+    if any(c[1] and c[1][0] in UNSURE for c in cmds):
+        raise No("дальше всё могло пойти иначе")
     return cmds
 
 
@@ -328,8 +332,21 @@ def neutral_ssh(opts):
     return True
 
 
-def place(p, cwd, remote, user=None):
-    """Полный путь в одном виде или None. `~/x` и /home/<я>/x на сервере — одно и то же, если пользователь не назван."""
+def plain(words):
+    """Слова команды без присваиваний и простого sudo, и был ли sudo. Прочие обёртки (env -C, command -v, timeout)
+    остаются первым словом: такую команду не считаем."""
+    while words and re.match(r"^[A-Za-z_]\w*=", words[0]):
+        if words[0].split("=")[0] in ("HOME", "CDPATH", "PATH"):
+            raise No("меняется окружение")
+        words = words[1:]
+    sudo = bool(words) and words[0] == "sudo"
+    if sudo:
+        words = words[2:] if words[1:2] == ["-n"] else words[1:]
+    return words, sudo
+
+
+def place(p, cwd, remote):
+    """Полный путь или None. На сервере `~/` остаётся: его раскроет ответ самого сервера."""
     if not p or any(ch in p for ch in "*?[]{}$`\\\n") or ".." in p:
         return None
     if p == "~" or p.startswith("~/") or p.startswith("/"):
@@ -339,12 +356,7 @@ def place(p, cwd, remote, user=None):
     else:
         full = cwd + "/" + p
     full = re.sub(r"/(\./)+", "/", re.sub(r"/{2,}", "/", full)).rstrip("/")
-    if not remote:
-        return HOME + full[1:] if full.startswith("~") else full
-    me = os.path.basename(HOME)
-    if user in (None, me) and (full + "/").startswith(f"/home/{me}/"):
-        full = "~" + full[len(f"/home/{me}"):]
-    return full
+    return HOME + full[1:] if full.startswith("~") and not remote else full
 
 
 def copy_targets(words, bool_flags, value_flags=()):
@@ -366,42 +378,46 @@ def copy_targets(words, bool_flags, value_flags=()):
 
 
 def writes(text, where, cwd, sure, out):
-    """Дописывает в out (где, путь, вид) для файлов, которые команда точно записала, если завершилась без ошибки.
-    where — (сервер, пользователь, контейнер). Считаются `>`, tee, cp, scp и mkdir без -p. Дозапись, rsync, mv, tar и
-    подобные не считаются: они могли заменить старый файл новым, и время создания уже ничего не доказывает."""
+    """Дописывает в out (где, путь, вид) для файлов, которые пишет команда. where — (сервер, пользователь).
+    Считаются `>`, tee, cp, scp и mkdir. rsync, mv, tar и подобные не считаются: они могут заменить старый файл новым,
+    и его время создания тоже попадёт в окно команды."""
     cmds = parse(text)
     if any(op == "||" for op, _, _ in cmds):
         raise No("часть команды могла не выполниться")
-    remote = bool(where[0] or where[2])
-    lead = True  # до команды в её цепочке && были только cd и mkdir
+    remote = bool(where[0])
+    lead = True  # до команды в её цепочке && были только cd: не удался cd — нет папки, нет и файла в ней
 
-    def add(w, p, base, kind, user=None):
-        full = place(p, base, bool(w[0] or w[2]), user)
+    def add(w, p, base, kind):
+        full = place(p, base, bool(w[0]))
         if full:
             out.add((w, full, kind))
 
+    moved = False
     for n, (op, words, outs) in enumerate(cmds):
-        lead = lead if op == "&&" else op in (";", "&")
+        if op != "&&" and not lead:
+            cwd = None if moved else cwd  # cd в середине прошлой цепочки мог не выполниться
+        lead, moved = (lead, moved) if op == "&&" else (op in (";", "&"), False)
         done = sure and all(o == "&&" for o, _, _ in cmds[n + 1:])  # код ответа всей команды говорит и об этой
-        words, _ = unwrap(words, {})
+        words, sudo = plain(words)
         prog = os.path.basename(words[0]) if words else ""
         if done or (sure and lead):
             for p in outs:
-                add(where, p, cwd, "file", where[1])
+                add(where, p, cwd, "file")
         if prog == "cd":
             arg = words[1] if len(words) == 2 else ("~" if len(words) == 1 else None)
-            cwd = place(arg, cwd, remote, where[1]) if arg and op != "|" else None
+            after = cmds[n + 1][0] if n + 1 < len(cmds) else ";"
+            cwd = place(arg, cwd, remote) if arg and op != "|" and after in (";", "&&") else None
+            moved = moved or not lead
             continue
-        if prog != "mkdir":
-            lead = False
+        lead = False
         if not done:
             continue
-        if prog == "mkdir" and not any(w.startswith("-") for w in words):
-            for p in words[1:]:
-                add(where, p, cwd, "dir", where[1])
+        if prog == "mkdir" and not any(w.startswith("-") and w != "-p" for w in words):
+            for p in (w for w in words[1:] if w != "-p"):
+                add(where, p, cwd, "dir")
         elif prog == "tee" and not any(w.startswith("-") for w in words):
             for p in words[1:]:
-                add(where, p, cwd, "file", where[1])
+                add(where, p, cwd, "file")
         elif prog in ("cp", "scp"):
             got = copy_targets(words, "pv") if prog == "cp" else copy_targets(words, "qpCBv", ("-o",))
             if not got or (prog == "scp" and remote):
@@ -410,36 +426,49 @@ def writes(text, where, cwd, sure, out):
             to, base = where, cwd
             m = re.match(r"^(?:([\w.-]+)@)?([\w.-]+):(.*)$", dst) if prog == "scp" else None
             if m:
-                to, base, dst = (m.group(2), m.group(1), None), "~", m.group(3) or "~"
+                to, base, dst = (m.group(2), m.group(1)), "~", m.group(3) or "~"
             if len(srcs) == 1 and not dst.endswith("/"):
-                add(to, dst, base, "file", to[1])  # назначение — сам файл; если это папка, вид не совпадёт
+                add(to, dst, base, "file")  # назначение — сам файл; если это папка, вид не совпадёт
             for s in srcs:
                 name = os.path.basename(s.split(":", 1)[-1] if prog == "scp" else s)
                 if name:
-                    add(to, dst.rstrip("/") + "/" + name, base, "file", to[1])
+                    add(to, dst.rstrip("/") + "/" + name, base, "file")
         elif prog == "ssh" and not remote:
             i = 1
             while i < len(words) and words[i].startswith("-"):
                 i += 2 if len(words[i]) == 2 and words[i][1] in SSH_FLAG_VALUE else 1
-            if i + 1 < len(words) and neutral_ssh(words[1:i]):
+            if i + 1 < len(words) and neutral_ssh(words[1:i]) and not words[i + 1].startswith("-"):
                 user, _, host = words[i].rpartition("@")
-                writes(" ".join(words[i + 1:]), (host, user or None, None), "~", True, out)
-        elif prog in ("bash", "sh", "zsh", "dash") and len(words) == 3 and words[1] == "-c":
+                writes(" ".join(words[i + 1:]), (host, user or None), "~", True, out)
+        elif prog in ("bash", "sh", "zsh", "dash") and len(words) == 3 and words[1] == "-c" and not sudo:
             writes(words[2], where, cwd, True, out)
 
 
+def stamp(line):
+    """Время записи транскрипта в секундах или None."""
+    try:
+        return datetime.fromisoformat(line["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, AttributeError, ValueError):
+        return None
+
+
 def session_writes(data, names):
-    """Что записали прежние команды Bash этой сессии, у которых есть ответ без ошибки. names — имена удаляемых файлов:
-    остальные команды не разбираем."""
-    cur, calls, out = data.get("tool_use_id"), {}, set()
+    """{(где, путь, вид): [(начало, конец)]} — что писали прежние команды Bash этой сессии и когда они шли. Команды с
+    ошибкой в ответе и фоновые не в счёт. names — имена удаляемых файлов: остальные команды не разбираем."""
+    cur, calls, out = data.get("tool_use_id"), {}, {}
     with open(data.get("transcript_path") or "", "rb") as fh:
-        for line in fh:
-            use = b'"tool_use"' in line and any(n.encode() in line for n in names)
-            if not use and not (b'"tool_result"' in line and any(c.encode() in line for c in calls)):
+        for raw in fh:
+            if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
+                continue
+            use = b'"tool_use"' in raw and any(n.encode() in raw for n in names)
+            if not use and not (b'"tool_result"' in raw and any(c.encode() in raw for c in calls)):
                 continue
             try:
-                blocks = (json.loads(line).get("message") or {}).get("content") or []
+                line = json.loads(raw)
             except ValueError:
+                continue
+            at, blocks = stamp(line), (line.get("message") or {}).get("content") or []
+            if at is None:
                 continue
             for b in blocks if isinstance(blocks, list) else []:
                 if not isinstance(b, dict):
@@ -447,17 +476,18 @@ def session_writes(data, names):
                 inp = b.get("input") or {}
                 if b.get("type") == "tool_use" and b.get("name") == "Bash" and b.get("id") and b["id"] != cur \
                         and not inp.get("run_in_background"):
-                    calls[b["id"]] = inp.get("command") or ""
+                    calls[b["id"]] = (at, inp.get("command") or "")
                 elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
-                    cmd = calls.pop(b["tool_use_id"])
+                    began, cmd = calls.pop(b["tool_use_id"])
                     if b.get("is_error"):
                         continue
                     found = set()
                     try:
-                        writes(strip_heredocs(cmd), (None, None, None), None, True, found)
+                        writes(strip_heredocs(cmd), (None, None), None, True, found)
                     except No:
                         continue
-                    out |= found
+                    for key in found:
+                        out.setdefault(key, []).append((began, at))
     return out
 
 
@@ -479,7 +509,7 @@ def check_local(paths, start, text, wrote):
         hits = mentioned(p0, text) if birth_local(p) >= start else []
         if p0.rstrip("/") in hits or any(birth_local(norm(h)) >= start for h in hits if os.path.isdir(norm(h))):
             continue
-        if birth_local(p) >= start and wrote((None, None, None), p, "dir" if os.path.isdir(p) else "file"):
+        if birth_local(p) >= start and wrote((None, None), p, "dir" if os.path.isdir(p) else "file", birth_local(p), HOME):
             continue
         if not rec and os.path.isfile(p) and git_clean(p):
             continue
@@ -493,9 +523,10 @@ def check_remote(ctx, paths, start, text, wrote):
     # `~` раскрывает внешняя оболочка, как у самого rm: под sudo $HOME другой.
     args = " ".join('"$HOME"/' + shlex.quote(p[2:]) if p.startswith("~/") else shlex.quote(p) for p in allp)
     # Нет файла — `@-`; есть, но stat не ответил (BSD stat на macOS без -c, нет прав) — пустая строка, и тогда вопрос.
-    loop = ('for f; do if [ -e "$f" ] || [ -L "$f" ]; then echo "@$(stat -c "%W|%F" -- "$f" 2>/dev/null)"; '
+    # Первой строкой — домашняя папка того, под кем вошли: внешняя оболочка раскрывает её до sudo.
+    loop = ('echo "@$1"; shift; for f; do if [ -e "$f" ] || [ -L "$f" ]; then echo "@$(stat -c "%W|%F" -- "$f" 2>/dev/null)"; '
             'else echo "@-"; fi; done')
-    inner = f"sh -c {shlex.quote(loop)} _ {args}"
+    inner = f"sh -c {shlex.quote(loop)} _ \"$HOME\" {args}"
     if ctx["sudo"]:
         inner = "sudo -n " + inner
     if ctx["container"]:
@@ -510,6 +541,7 @@ def check_remote(ctx, paths, start, text, wrote):
         raise No("сервер не ответил за 10 с")
     lines = [l[1:] for l in r.stdout.splitlines() if l.startswith("@")]
     where = ctx["host"] or "контейнер"
+    home = lines.pop(0) if lines else ""
     if len(lines) != len(allp):
         raise No(f"{where}: не удалось проверить файлы")
     st = dict(zip(allp, lines))
@@ -535,7 +567,7 @@ def check_remote(ctx, paths, start, text, wrote):
             continue
         user, _, host = (ctx["host"] or "").rpartition("@")
         what = "dir" if "directory" in kind else "file" if "regular" in kind else ""
-        if ctx["container"] or not neutral_ssh(ctx["ssh"]) or not wrote((host, user or None, None), p, what):
+        if ctx["container"] or not neutral_ssh(ctx["ssh"]) or not wrote((host, user or None), p, what, int(b), home):
             raise No(f"{p} на {where}: эта сессия его раньше не называла")
 
 
@@ -587,10 +619,16 @@ def judge(data):
         names = {os.path.basename(p.rstrip("/")) for paths in groups.values() for p, _ in paths}
         found = []
 
-        def wrote(where, p, kind):
+        def wrote(where, p, kind, born, home):
             if not found:  # разбор транскрипта — только если простого пути не нашлось
                 found.append(session_writes(data, names))
-            return (where, place(p, None, bool(where[0]), where[1]), kind) in found[0]
+
+            def full(x):
+                return home + x[1:] if x.startswith("~") else x
+
+            return any(w == where and k == kind and full(x) == full(p.rstrip("/"))
+                       and any(a - CLOCK <= born <= z + CLOCK for a, z in spans)
+                       for (w, x, k), spans in found[0].items())
 
         for (host, ssh, cont, sudo), paths in groups.items():
             if host or cont:

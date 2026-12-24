@@ -2,8 +2,8 @@
 """own-rm.py: свой файл узнаётся по прежней команде, которая его записала, даже если полного пути в ней не было.
 
 Повод: `scp a.timer srv:.config/systemd/user/` положил файл на сервер, а удалить его страж не дал. Чужой файл с похожим
-именем при этом должен остаться под вопросом: половина случаев ниже — об этом. Настоящих файлов и сервера здесь нет,
-время создания тест подставляет сам. Запуск: python3 tests/own-rm-parts.test.py [путь к own-rm.py], по умолчанию
+именем при этом должен остаться под вопросом: большинство случаев ниже — об этом. Главный признак — файл создан, пока шла
+команда, которая его пишет. Настоящих файлов и сервера здесь нет, время создания тест подставляет сам. Запуск: python3 tests/own-rm-parts.test.py [путь к own-rm.py], по умолчанию
 kit/hooks/own-rm.py."""
 import importlib.util
 import json
@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 
 K = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USER = os.path.basename(os.path.expanduser("~"))
@@ -20,13 +21,19 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
 START = int(time.time()) - 100
-NEW, OLD = START + 50, START - 5000
+# Прежние команды шли с 40-й по 60-ю секунду сессии. NEW — в этом окне, EARLY и LATE — в сессии, но вне окна.
+RAN = (START + 40, START + 60)
+NEW, OLD, EARLY, LATE = START + 50, START - 5000, START + 10, START + 80
 bad = total = 0
 
 
-def verdict(prev, cmd, births):
+def iso(sec):
+    return datetime.fromtimestamp(sec, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def verdict(prev, cmd, births, home):
     """prev — прежние вызовы: команда Bash или (инструмент, вход, ошибка ли в ответе). births: путь -> время создания;
-    путь с `/` на конце — папка, нет пути — нет файла."""
+    путь с `/` на конце — папка, нет пути — нет файла. home — домашняя папка на сервере."""
     kinds = {p.rstrip("/"): "directory" if p.endswith("/") else "regular file" for p in births}
     births = {p.rstrip("/"): b for p, b in births.items()}
 
@@ -34,17 +41,17 @@ def verdict(prev, cmd, births):
         words = m.shlex.split(argv[-1])
         words = words[2:] if words[0] == "sudo" else words
         words = words[3:] if words[0] == "docker" else words
-        paths = [w.replace("$HOME", "~") for w in words[4:]]
-        out = "".join(f"@{births[p]}|{kinds[p]}\n" if p in births else "@-\n" for p in paths)
+        paths = [w.replace("$HOME", "~") for w in words[5:]]
+        out = f"@{home}\n" + "".join(f"@{births[p]}|{kinds[p]}\n" if p in births else "@-\n" for p in paths)
         return m.subprocess.CompletedProcess(argv, 0, out, "")
 
     local = {m.norm(p): p for p in births}
     f = tempfile.NamedTemporaryFile("w")  # исчезает сам при закрытии
     for i, c in enumerate(prev):
         tool, inp, err = ("Bash", {"command": c}, False) if isinstance(c, str) else c
-        f.write(json.dumps({"message": {"content": [
+        f.write(json.dumps({"timestamp": iso(RAN[0]), "message": {"content": [
             {"type": "tool_use", "id": f"call{i}", "name": tool, "input": inp}]}}, ensure_ascii=False) + "\n")
-        f.write(json.dumps({"message": {"content": [
+        f.write(json.dumps({"timestamp": iso(RAN[1]), "message": {"content": [
             {"type": "tool_result", "tool_use_id": f"call{i}", "is_error": err, "content": ""}]}}) + "\n")
     f.flush()
     path = m.os.path
@@ -63,10 +70,10 @@ def verdict(prev, cmd, births):
         f.close()
 
 
-def check(want, prev, cmd, births, name):
+def check(want, prev, cmd, births, name, home=f"/home/{USER}"):
     global bad, total
     total += 1
-    got = verdict(prev if isinstance(prev, list) else [prev], cmd, births)
+    got = verdict(prev if isinstance(prev, list) else [prev], cmd, births, home)
     if got != want:
         bad += 1
         print(f"FAIL: {name}: ждали {want}, получили {got}")
@@ -108,7 +115,8 @@ check("ask", "cd /etc/netplan && cp /srv/a.conf ./", "sudo rm -f /etc/netplan/a.
 # имя — обычное слово
 check("ask", "cd ~/work/case && npm run build > /tmp/log", "rm -rf ~/work/case/build", {"~/work/case/build/": NEW}, "имя папки как слово")
 check("ask", "cd ~/projects/app && ls > /tmp/l", "rm -rf ~/projects/app/app", {"~/projects/app/app/": NEW}, "имя внутри пути")
-check("ask", "cd ~/work/case && mkdir -p build", "rm -rf ~/work/case/build", {"~/work/case/build/": NEW}, "mkdir -p: папка могла быть")
+check("ok", "cd ~/work/case && mkdir -p build", "rm -rf ~/work/case/build", {"~/work/case/build/": NEW}, "mkdir -p создал папку")
+check("ask", "cd ~/work/case && mkdir -p build", "rm -rf ~/work/case/build", {"~/work/case/build/": EARLY}, "mkdir -p: папка уже была")
 check("ask", "cd ~/work && cp /srv/x/case ./", "rm -rf ~/work/case", {"~/work/case/": NEW}, "записан файл, а удаляется папка")
 # только чтение
 check("ask", "cd ~/work/case && cat out.txt > /tmp/l", RM_O, {O: NEW}, "файл читали")
@@ -141,6 +149,28 @@ check("ask", "scp a.txt srv:/srv/app/data/ &", RM_D, {D: NEW}, "в фоне")
 check("ask", "cd ~/work/case && test -f y && echo 1 > out.txt; ls", RM_O, {O: NEW}, "условие перед записью")
 check("ask", "cd ~/work/case; exit 0; echo 1 > out.txt", RM_O, {O: NEW}, "после exit")
 check("ask", "cd ~/work/case && if false; then echo 1 > out.txt; fi", RM_O, {O: NEW}, "внутри if")
+
+# файл этой сессии по времени, но создан не той командой
+check("ask", "cd ~/work/case && echo 1 > out.txt", RM_O, {O: EARLY}, "файл был до команды")
+check("ask", "cd ~/work/case && echo 1 > out.txt && rm out.txt", RM_O, {O: LATE}, "свой удалён, позже появился чужой")
+check("ask", "scp a.txt srv:/srv/app/data/", RM_D, {D: LATE}, "на сервере создан позже копирования")
+check("ok", "ssh srv 'cd /srv/app/data && echo 1 > a.txt'", RM_D, {D: NEW}, "то же без лишних параметров ssh")
+# второе ревью: запись пропущена, папка или место не те
+check("ask", "cd ~/work/case && mkdir build && echo 1 > out.txt; ls", RM_O, {O: NEW}, "mkdir мог упасть, `; ls` скрыл")
+B = "~/work/case/build/out.txt"
+check("ask", "cd ~/work/case && mkdir build && cd build; echo 1 > out.txt", f"rm -f {B}", {B: NEW}, "cd в середине цепочки")
+check("ask", "cd ~/work/case; test -d ~/b && cd ~/b; echo 1 > out.txt", "rm -f ~/b/out.txt", {"~/b/out.txt": NEW}, "cd после условия")
+check("ask", "cd ~/work/case | cat; echo 1 > out.txt", RM_O, {O: NEW}, "cd в конвейере")
+check("ask", "cd ~/work/case && pushd ~/b && echo 1 > out.txt", RM_O, {O: NEW}, "pushd")
+check("ask", "cd ~/work/case && env -C /b tee out.txt", RM_O, {O: NEW}, "env -C")
+check("ask", "cd ~/work/case && command -v cp x out.txt", RM_O, {O: NEW}, "command -v только ищет")
+check("ask", "cd ~/work/case && cp a.txt out.txt 2024 > /dev/null", RM_O, {O: NEW}, "папка с именем-числом")
+check("ask", "cat > /tmp/n <<'EOF'\n\tEOF\ncd ~/work/case && echo 1 > out.txt\nEOF", RM_O, {O: NEW}, "метка heredoc с табом")
+check("ask", "scp a.txt srv:app/x/", f"ssh srv rm -f /home/{USER}/app/x/a.txt", {f"/home/{USER}/app/x/a.txt": NEW},
+      "по настройке ssh вошли под root", home="/root")
+check("ask", "ssh srv \"sudo bash -c 'cd ~/app/x && echo 1 > a.txt'\"", "ssh srv rm -f ~/app/x/a.txt", {"~/app/x/a.txt": NEW}, "sudo меняет ~")
+check("ask", "ssh srv -p 2222 'cd /srv/app/data && echo 1 > a.txt'", RM_D, {D: NEW}, "порт после имени сервера")
+check("ask", "ssh srv -l root 'cd /srv/app/data && echo 1 > a.txt'", RM_D, {D: NEW}, "пользователь после имени сервера")
 
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)
