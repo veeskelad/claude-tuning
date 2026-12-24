@@ -18,14 +18,14 @@ open(f, "w").write("x")
 bad = 0
 
 try:  # нет файла: rm -f ничего не сделает, это не повод спрашивать
-    m.check_remote(ctx, [(os.path.join(d, "missing.txt"), False)], 1, "")
+    m.check_remote(ctx, [(os.path.join(d, "missing.txt"), False)], 1, "", lambda *a: False)
 except m.No as e:
     bad += 1
     print("FAIL missing file:", e)
 
 gnu_stat = subprocess.run(["stat", "-c", "%W", f], capture_output=True).returncode == 0
 try:
-    m.check_remote(ctx, [(f, False)], 1, "")
+    m.check_remote(ctx, [(f, False)], 1, "", lambda *a: False)
     if not gnu_stat:
         bad += 1
         print("FAIL: stat без -c, а файл есть — ждали вопрос")
