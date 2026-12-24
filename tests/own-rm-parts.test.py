@@ -203,5 +203,24 @@ check("ask", [BAK, ("Bash", {"command": "cd ~/work/case && mv out.txt.bak out.tx
 check("ok", [CP, "cat > /tmp/n <<'EOF'\nmv out.txt куда-то\nEOF"], RM_O, {O: NEW}, "mv только в тексте")
 check("ok", [CP, RM_O], RM_O, {O: NEW}, "прежняя попытка удаления не мешает")
 
+# пятое ревью: копию вернули способом, который по тексту не узнать. Довод снимает сама копия
+MV = "cd ~/work/case && "
+for name, back in (("маска", MV + "mv *.bak x"), ("gmv", MV + "gmv out.txt.bak out.txt"), ("скрипт", "bash restore.sh")):
+    check("ask", [BAK, back], RM_O, {O: NEW}, f"копия и откат: {name}")
+check("ask", "cd ~/work/case && mkdir bak && cp out.txt bak/ && cp /srv/x/new out.txt", RM_O, {O: NEW}, "копия в папку")
+check("ask", "cd ~/work && cp -r case case.bak && cd ~/work/case && echo 1 > out.txt", RM_O, {O: NEW}, "копия всей папки")
+check("ask", "cd ~/work/case && cp *.txt /srv/b/ && echo 1 > out.txt", RM_O, {O: NEW}, "копия по маске")
+check("ask", "cd ~/work/case && cat out.txt > keep && echo 1 > out.txt", RM_O, {O: NEW}, "копия через cat")
+check("ask", "cd ~/work/case && cat out.txt | tee keep && echo 1 > out.txt", RM_O, {O: NEW}, "копия через tee")
+check("ask", ["cd ~/work/case && cp out.txt keep", CP], RM_O, {O: NEW}, "копия соседним вызовом")
+check("ask", [("Bash", {"command": "cd ~/work/case && cp out.txt keep; false"}, True), CP], RM_O, {O: NEW}, "копия в команде с ошибкой")
+check("ask", ["for f in out.txt; do cp $f keep; done", CP], RM_O, {O: NEW}, "копия в цикле")
+check("ask", "ssh srv 'cd /srv/app/data && cp a.txt a.txt.bak' && scp a.txt srv:/srv/app/data/", RM_D, {D: NEW}, "копия на сервере")
+check("ask", f"ssh srv 'cd /home/{USER}/app/x && cp a.txt /srv/b/k' && scp a.txt srv:app/x/", "ssh srv rm -f ~/app/x/a.txt", {"~/app/x/a.txt": NEW},
+      "копия на сервере, путь через /home")
+check("ask", "cd ~/work/case; echo 1 > out.txt; bash restore.sh; echo ok", RM_O, {O: NEW}, "неизвестный скрипт после записи")
+check("ok", "cp a.txt /srv/b/ && scp a.txt srv:/srv/app/data/", RM_D, {D: NEW}, "копия здесь не мешает файлу на сервере")
+check("ok", "cd ~/work/case && cp /srv/src/out.txt ./ && cat out.txt", RM_O, {O: NEW}, "источник с тем же именем из другой папки")
+
 print(f"own-rm-parts: {'ok' if not bad else f'провалов {bad}'} ({total} случаев)")
 raise SystemExit(1 if bad else 0)

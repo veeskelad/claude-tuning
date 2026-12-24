@@ -259,9 +259,9 @@ HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2")
 KEYWORDS = {"for", "if", "while", "until", "case", "select", "function", "do", "then", "else", "{", "}", "!", "[["}
 UNSURE = {"exit", "return", "exec", "kill", "eval", "source", ".", "pushd", "popd", "export", "alias", "trap", "set"}
 # Рядом с такой программой `>` или cp ничего не доказывают: она могла заменить старый файл новым.
-REPLACES = re.compile(r"(?<![\w.-])(?:mv|rsync|tar|unzip|git|install|perl|ln|rm|patch|yq|g?sed(?=[^\n]*\s(?:-\w*i|--in-place)))(?![\w./-])")
+REPLACES = re.compile(r"(?<![\w.-])(?:g?mv|rsync|g?tar|unzip|git|g?install|perl|g?ln|g?cp(?=\s+-t)|rm|dd|patch|yq|g?sed(?=[^\n]*\s(?:-\w*i|--in-place)))(?![\w./-])")
 # mv и ln приносят на имя другой файл вместе с его временем создания: после отката из копии там снова прежние данные.
-MOVES = re.compile(r"(?<![\w.-])(?:mv|ln)(?![\w./-])")
+MOVES = re.compile(r"(?<![\w.-])(?:g?mv|g?ln)(?![\w./-])")
 # Поля ответа Bash: ушла в фон, прервана, код 1 у grep или diff, скрытый сбой.
 NOT_DONE = ("backgroundTaskId", "interrupted", "returnCodeInterpretation", "exitMeaning", "hiddenRunFailure")
 NEUTRAL_SSH_O = re.compile(r"^(BatchMode|ConnectTimeout|ServerAliveInterval|LogLevel)=", re.I)
@@ -401,11 +401,12 @@ def copy_targets(words, bool_flags, value_flags=()):
     return (args[:-1], args[-1]) if len(args) > 1 else None
 
 
-def writes(text, where, cwd, sure, out):
+def writes(text, where, cwd, sure, out, reads):
     """Дописывает в out (где, путь) для файлов, которые пишет команда. where — (сервер, пользователь).
     Считаются `>`, tee, cp и scp, только файлы: время папки ничего не говорит о том, что в ней. Есть в команде mv, rsync,
     sed -i и подобные (REPLACES) — не считается ничего: они могут заменить старый файл новым, и время его создания тоже
-    попадёт в окно команды."""
+    попадёт в окно команды. В reads — (сервер, путь или None, имя) того, что команда копировала: копия, сделанная в том же
+    окне, может вернуться на место с прежними данными, и способов вернуть её слишком много, чтобы искать их по тексту."""
     cmds = parse(text)
     if any(op in ("||", "&") for op, _, _ in cmds) or REPLACES.search(text):
         raise No("часть команды могла не выполниться или заменить файл")
@@ -416,6 +417,9 @@ def writes(text, where, cwd, sure, out):
         full = place(p, base, bool(w[0]))
         if full:
             out.add((w, full))
+
+    def read(p, base):
+        reads.add((where[0], place(p, base, remote), "*" if any(ch in p for ch in "*?[{$") else os.path.basename(p.rstrip("/"))))
 
     moved = False
     for n, (op, words, outs) in enumerate(cmds):
@@ -437,13 +441,35 @@ def writes(text, where, cwd, sure, out):
             moved = moved or not lead
             continue
         lead = False
+        got = None
+        if prog in ("cp", "gcp"):
+            got = copy_targets(words, "pv")
+            if not got:
+                raise No("неясно, что скопировано")  # -r, -a: внутри папки мог быть и этот файл
+            for p in got[0]:
+                read(p, cwd)
+        elif outs or (n + 1 < len(cmds) and cmds[n + 1][0] == "|"):
+            for p in words[1:]:
+                read(p, cwd)
+        if prog == "ssh":
+            i = 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if len(words[i]) == 2 and words[i][1] in SSH_FLAG_VALUE else 1
+            if remote or i + 1 >= len(words) or not neutral_ssh(words[1:i]) or words[i + 1].startswith("-"):
+                raise No("неясно, что и где выполнил ssh")
+            user, _, host = words[i].rpartition("@")
+            writes(" ".join(words[i + 1:]), (host, user or None), "~", done, out, reads)
+        elif prog in ("bash", "sh", "zsh", "dash"):
+            if len(words) != 3 or words[1] != "-c" or sudo:
+                raise No("неясно, что выполнила оболочка")  # bash -s <<EOF, bash x.sh
+            writes(words[2], where, cwd, done, out, reads)
         if not done:
             continue
         if prog == "tee" and not any(w.startswith("-") for w in words):
             for p in words[1:]:
                 add(where, p, cwd)
-        elif prog in ("cp", "scp"):
-            got = copy_targets(words, "pv") if prog == "cp" else copy_targets(words, "qpCBv", ("-o",))
+        elif prog in ("cp", "gcp", "scp"):
+            got = got or copy_targets(words, "qpCBv", ("-o",))
             if not got or (prog == "scp" and remote):
                 continue
             srcs, dst = got
@@ -457,18 +483,24 @@ def writes(text, where, cwd, sure, out):
                 name = os.path.basename(s.split(":", 1)[-1] if prog == "scp" else s)
                 if name:
                     add(to, dst.rstrip("/") + "/" + name, base)
-        elif prog == "ssh":
-            i = 1
-            while i < len(words) and words[i].startswith("-"):
-                i += 2 if len(words[i]) == 2 and words[i][1] in SSH_FLAG_VALUE else 1
-            if remote or i + 1 >= len(words) or not neutral_ssh(words[1:i]) or words[i + 1].startswith("-"):
-                raise No("неясно, что и где выполнил ssh")
-            user, _, host = words[i].rpartition("@")
-            writes(" ".join(words[i + 1:]), (host, user or None), "~", True, out)
-        elif prog in ("bash", "sh", "zsh", "dash"):
-            if len(words) != 3 or words[1] != "-c" or sudo:
-                raise No("неясно, что выполнила оболочка")  # bash -s <<EOF, bash x.sh
-            writes(words[2], where, cwd, True, out)
+
+
+def copied(key, reads):
+    """Копировала ли сессия файл с этого места: (сервер, путь)."""
+    (host, _), path = key
+    for h, full, name in reads:
+        if h not in (host, "*"):
+            continue
+        if full is None:
+            if name in ("*", os.path.basename(path)):
+                return True
+        elif full == path or path.startswith(full + "/"):
+            return True
+        elif host and full.startswith("~") != path.startswith("~"):  # ~/x и /home/<я>/x
+            short, long = sorted((full, path), key=lambda x: not x.startswith("~"))
+            if long.endswith(short[1:]):
+                return True
+    return False
 
 
 def stamp(line):
@@ -481,9 +513,9 @@ def stamp(line):
 
 def session_writes(data, names):
     """{(где, путь): [(начало, конец)]} — что писали прежние команды Bash этой сессии и когда они шли. Команды с
-    ошибкой в ответе и фоновые не в счёт, как и файлы, чьё имя сессия называла рядом с mv. names — имена удаляемых файлов:
-    остальные команды не разбираем."""
-    cur, calls, out, moved = data.get("tool_use_id"), {}, {}, set()
+    ошибкой в ответе и фоновые не в счёт, как и файлы, которые сессия копировала с их места или называла
+    рядом с mv. names — имена удаляемых файлов: остальные команды не разбираем."""
+    cur, calls, out, moved, reads = data.get("tool_use_id"), {}, {}, set(), set()
     with open(data.get("transcript_path") or "", "rb") as fh:
         for raw in fh:
             if b'"api-request-blob"' in raw[:300]:  # копия запроса: те же вызовы ещё раз, без времени
@@ -510,21 +542,23 @@ def session_writes(data, names):
                         text = cmd
                     if MOVES.search(text):
                         moved |= {n for n in names if n in text}
-                    if not inp.get("run_in_background"):
-                        calls[b["id"]] = (at, cmd)
+                    found = set()
+                    try:
+                        writes(strip_heredocs(cmd), (None, None), None, True, found, reads)
+                    except No:
+                        found = set()
+                        if re.search(r"(?<![\w.-])g?cp(?![\w.-])", text):  # разобрать не вышло, а копия могла быть
+                            reads |= {("*", None, n) for n in names if n in text}
+                    if found and not inp.get("run_in_background"):
+                        calls[b["id"]] = (at, found)
                 elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
-                    began, cmd = calls.pop(b["tool_use_id"])
+                    began, found = calls.pop(b["tool_use_id"])
                     res = line.get("toolUseResult")
                     if b.get("is_error") or not isinstance(res, dict) or any(res.get(k) for k in NOT_DONE):
                         continue
-                    found = set()
-                    try:
-                        writes(strip_heredocs(cmd), (None, None), None, True, found)
-                    except No:
-                        continue
                     for key in found:
                         out.setdefault(key, []).append((began, at))
-    return {k: v for k, v in out.items() if os.path.basename(k[1]) not in moved}
+    return {k: v for k, v in out.items() if os.path.basename(k[1]) not in moved and not copied(k, reads)}
 
 
 def git_clean(path):
