@@ -100,6 +100,11 @@ kvsrc=$(printf '%s' "$kvsrc" | perl -pe 's{(correlation_id=\S* id=\d+ status=\d+
 # подчёркивания, частей от двух до четырёх, сразу скобка: у значения скобки не бывает, а у JWT и base64 в сегментах есть
 # цифры. Без скобки (`token = pathlib.Path`) по-прежнему тревога.
 kvsrc=$(printf '%s' "$kvsrc" | perl -pe 's{((?i:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["\x27`]?\s*[:=]\s*)[A-Za-z_]+(?:\.[A-Za-z_]+){1,3}(?=\()}{$1<code>}g')
+# Имя объекта Secret в настройках синхронизации окружения: `TARGET_SECRET=app-secrets`, `TARGET_SECRET: env-secret`. Только этот
+# ключ целиком, справа два-три слова из строчных букв через дефис, одно из слов env, secret или secrets (так называют объекты
+# Kubernetes), и значение на этом кончается: дальше пробел, конец строки, кавычка, запятая или закрывающая скобка. Цифра,
+# заглавная буква, хвост из знаков (`…-secret!Ab1`), четыре слова или другой ключ (`JWT_SECRET=…`) по-прежнему тревога.
+kvsrc=$(printf '%s' "$kvsrc" | perl -pe 's{(?<![A-Za-z0-9_])(TARGET_SECRET["\x27`]?\s*[:=]\s*["\x27`]?)(?=[a-z-]*(?<![a-z])(?:env|secrets?)(?![a-z]))[a-z]+(?:-[a-z]+){1,2}(?=(?:\\*["\x27`]){0,2}(?:\s|$|[,;)\]\}]|\\+[nrt]))}{$1<k8s-name>}g')
 kv=$(printf '%s' "$kvsrc" | grep -Eio "$KV_RE" | grep -Eiv "$PLACEHOLDER" | grep -Ev "$CODE_VALUE" | grep -Ev "$CODE_PATH" | grep -Ev "$CODE_TYPE" \
   | perl -ne 'print unless /^([A-Za-z_-]+)["'"'"'`]?\s*[:=]\s*["'"'"'`]?(\S+)$/ && lc($2) eq lc($1)' | head -1)
 if [ -n "$kv" ]; then
