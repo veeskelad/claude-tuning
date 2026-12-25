@@ -96,6 +96,10 @@ kvsrc=$(printf '%s' "$out" | perl -pe 's{((?i:password|passwd|pwd|secret|token|a
 # Лог GitLab Runner: `correlation_id=… id=1 status=413 token=<9 знаков>` — раннер сам обрезает токен до начала.
 # Длиннее 9 знаков — уже не обрезок, тревога остаётся.
 kvsrc=$(printf '%s' "$kvsrc" | perl -pe 's{(correlation_id=\S* id=\d+ status=\d+ token=)[A-Za-z0-9_-]{8,9}(?![A-Za-z0-9_./+=-])}{$1<runner>}g')
+# Вызов по пути с точками: `token = pathlib.Path(…)`, `"api_key": pathlib.Path(env[…])`. В сегментах только буквы и
+# подчёркивания, частей от двух до четырёх, сразу скобка: у значения скобки не бывает, а у JWT и base64 в сегментах есть
+# цифры. Без скобки (`token = pathlib.Path`) по-прежнему тревога.
+kvsrc=$(printf '%s' "$kvsrc" | perl -pe 's{((?i:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["\x27`]?\s*[:=]\s*)[A-Za-z_]+(?:\.[A-Za-z_]+){1,3}(?=\()}{$1<code>}g')
 kv=$(printf '%s' "$kvsrc" | grep -Eio "$KV_RE" | grep -Eiv "$PLACEHOLDER" | grep -Ev "$CODE_VALUE" | grep -Ev "$CODE_PATH" | grep -Ev "$CODE_TYPE" \
   | perl -ne 'print unless /^([A-Za-z_-]+)["'"'"'`]?\s*[:=]\s*["'"'"'`]?(\S+)$/ && lc($2) eq lc($1)' | head -1)
 if [ -n "$kv" ]; then
