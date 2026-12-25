@@ -140,8 +140,37 @@ if [[ "$SCAN" == *psql* ]]; then
   done <<< "$SCAN_LINES"
 fi
 
+with_timeout() {
+  # в базовой macOS нет timeout, perl есть везде
+  local t=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$t" "$@"
+  else
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$t" "$@"
+  fi
+}
+
+# Безымянные тома Docker от удалённых контейнеров (25.12.2026): проходит одна простая команда
+# `docker volume prune -f`. Без -a/--all и без --filter Docker 23+ (API 1.42) удаляет только безымянные тома,
+# не привязанные ни к одному контейнеру, в том числе остановленному; именованные тома с данными остаются.
+# Docker старше 23 той же командой удалял и именованные, поэтому версию сервера страж сверяет сам: не ответил
+# или старый — прежний отказ. Через ssh, sudo, в цепочке, с кавычками и другими флагами — тоже отказ.
+anon_volume_prune() {
+  local re='^ *docker +volume +prune +(-f|--force) *$' api
+  [[ "$ORIGINAL_CMD" =~ $re ]] || return 1
+  api=$(with_timeout 5 docker version --format '{{.Server.APIVersion}}' 2>/dev/null) || return 1
+  [[ "$api" =~ ^([0-9]+)\.([0-9]+)$ ]] || return 1
+  [ "${BASH_REMATCH[1]}" -gt 1 ] || { [ "${BASH_REMATCH[1]}" -eq 1 ] && [ "${BASH_REMATCH[2]}" -ge 42 ]; }
+}
+
 # === Высокий риск — DENY (жёсткий блок) ===
-if printf '%s\n' "$SCAN_LINES" | grep -qiE "$RM_ROOT" || printf '%s' "$SCAN_DENY" | grep -qiE "(drop database|drop table|drop schema|truncate table|terraform destroy|drizzle-kit push.*--force|prisma migrate reset|prisma db push.*--accept-data-loss|git reset --hard.*origin|kubectl delete|kubectl drain|docker system prune|docker (container|volume) prune|aws s3 rb|aws s3 rm.*--recursive|gcloud.*delete|heroku destroy|npm publish|pip install.*--break-system-packages|chmod( +-[A-Za-z]+)* +777)"; then
+if [[ "$SCAN" == *volume*prune* ]]; then
+  anon_volume_prune && exit 0
+  printf '%s' "$SCAN_DENY" | grep -qiE 'docker[[:space:]]+volume[[:space:]]+prune' \
+    && emit deny "⛔ Массовое удаление томов Docker. Без вопроса проходит только одна простая команда: docker volume prune -f (Docker 23+, убирает безымянные тома без контейнера). Без -a, --filter, кавычек, перенаправлений, цепочек, ssh и sudo."
+fi
+if printf '%s\n' "$SCAN_LINES" | grep -qiE "$RM_ROOT" || printf '%s' "$SCAN_DENY" | grep -qiE "(drop database|drop table|drop schema|truncate table|terraform destroy|drizzle-kit push.*--force|prisma migrate reset|prisma db push.*--accept-data-loss|git reset --hard.*origin|kubectl delete|kubectl drain|docker[[:space:]]+system[[:space:]]+prune|docker[[:space:]]+(container|volume)[[:space:]]+prune|aws s3 rb|aws s3 rm.*--recursive|gcloud.*delete|heroku destroy|npm publish|pip install.*--break-system-packages|chmod( +-[A-Za-z]+)* +777)"; then
   emit deny "⛔ Необратимая команда заблокирована. Если она нужна, запусти вручную в терминале."
 fi
 
@@ -173,16 +202,6 @@ SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 DOCKER_SCAN=$(printf '%s' "$SCAN_LINES" | tr -d "\"'\\\\")
 DOCKER_AT='(^|[^[:alnum:]_.-])docker([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+(container[[:space:]]+)?'
 
-with_timeout() {
-  # в базовой macOS нет timeout, perl есть везде
-  local t=$1
-  shift
-  if command -v timeout >/dev/null 2>&1; then
-    timeout "$t" "$@"
-  else
-    perl -e 'alarm shift; exec @ARGV or exit 127' "$t" "$@"
-  fi
-}
 
 OWN_WHY=""
 own_containers_only() {
