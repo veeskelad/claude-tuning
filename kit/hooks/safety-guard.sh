@@ -165,7 +165,11 @@ anon_volume_prune() {
 }
 
 # === Высокий риск — DENY (жёсткий блок) ===
-[[ "$SCAN" == *volume*prune* ]] && anon_volume_prune && exit 0
+if [[ "$SCAN" == *volume*prune* ]]; then
+  anon_volume_prune && exit 0
+  printf '%s' "$SCAN_DENY" | grep -qiE 'docker[[:space:]]+volume[[:space:]]+prune' \
+    && emit deny "⛔ Массовое удаление томов Docker. Без вопроса проходит только одна простая команда: docker volume prune -f (Docker 23+, убирает безымянные тома без контейнера). Без -a, --filter, кавычек, перенаправлений, цепочек, ssh и sudo."
+fi
 if printf '%s\n' "$SCAN_LINES" | grep -qiE "$RM_ROOT" || printf '%s' "$SCAN_DENY" | grep -qiE "(drop database|drop table|drop schema|truncate table|terraform destroy|drizzle-kit push.*--force|prisma migrate reset|prisma db push.*--accept-data-loss|git reset --hard.*origin|kubectl delete|kubectl drain|docker[[:space:]]+system[[:space:]]+prune|docker[[:space:]]+(container|volume)[[:space:]]+prune|aws s3 rb|aws s3 rm.*--recursive|gcloud.*delete|heroku destroy|npm publish|pip install.*--break-system-packages|chmod( +-[A-Za-z]+)* +777)"; then
   emit deny "⛔ Необратимая команда заблокирована. Если она нужна, запусти вручную в терминале."
 fi
