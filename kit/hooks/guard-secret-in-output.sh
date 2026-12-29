@@ -86,7 +86,7 @@ CODE_PATH='[:=][[:space:]]*[a-z]+([A-Z][a-z]+)*(\.([a-z]+([A-Z][a-z]+)*|[A-Z]+(_
 # Тип TS в PascalCase: `token: AccessToken`, `sessionToken: TokenRecord`. Только ключ token, только двоеточие
 # и без кавычек: `password: Sunny…`, `token=Sunny…`, `token: "Sunny…"` — по-прежнему тревога.
 CODE_TYPE='^[Tt]oken[[:space:]]*:[[:space:]]*([A-Z][a-z]+){2,}$'
-CODE_VALUE='[:=][[:space:]]*["'"'"'`]?(_[a-z]+(_[a-z]+)*|[A-Z][A-Z0-9]*(_[A-Z0-9]+)+|[a-z]+([A-Z][a-z]+)+(\.[A-Za-z_][A-Za-z0-9_]*)+|[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)+|[a-z]+(_[a-z]+)+|[a-z]+([A-Z][a-z]+)+|[a-z]+-|Secret(Str|Bytes)|(Optional|Union|Dict|List|Tuple|Callable|Mapping|Sequence)|/[a-z][a-z0-9_-]*(/[a-z0-9_-]+)+|(required|optional|string|number|boolean|bigint|undefined|unknown|Buffer|Uint8Array))$'
+CODE_VALUE='[:=][[:space:]]*["'"'"'`]?(_[a-z]+(_[a-z]+)*|[A-Z][A-Z0-9]*(_[A-Z0-9]+)+|[a-z]+([A-Z][a-z]+)+(\.[A-Za-z_][A-Za-z0-9_]*)+|[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)+|[a-z]+(_[a-z]+)+|[a-z]+([A-Z][a-z]+)+|[a-z]+-|Secret(Str|Bytes)|(Optional|Union|Dict|List|Tuple|Callable|Mapping|Sequence)|/[a-z][a-z0-9_-]*(/[a-z0-9_-]+)+(\.(sh|py|js|ts|json|ya?ml|toml|conf|service|sqlite))?|(required|optional|string|number|boolean|bigint|undefined|unknown|Buffer|Uint8Array))$'
 # Справа идентификатор, за которым вызов, обращение к полю или дженерик — это код:
 # `password: required(prefix + 'PASSWORD')`, `token = authorization?.match(…)`,
 # `apiKey: config[name]`, `secret: Record<…>` (три ложняка за одно ревью).
